@@ -262,29 +262,93 @@ async function bootstrap(): Promise<void> {
   };
   syncTimeInput();
 
+  async function computeDemOnMainThread(loc: PresetLocation, bytes: Uint8Array): Promise<DemWorkerResponse> {
+    const grid = new core.DemGrid();
+    const ok = core.load_dem_from_uint8_array(bytes, grid);
+    if (!ok) {
+      grid.delete();
+      return {
+        requestId: 0,
+        ok: false,
+        elevM: loc.defaultElevM,
+        width: 0,
+        height: 0,
+        horizonAltitudes: new Float64Array(0),
+        mesh: {
+          vertexCount: 0,
+          minElev: 0,
+          maxElev: 0,
+          posElev: new Float32Array(0),
+          normals: new Float32Array(0),
+          indices: new Uint32Array(0),
+        },
+        error: 'Failed to decode SDEM binary',
+      };
+    }
+    const sample = core.sample_dem_elevation(grid, loc.latDeg, loc.lonDeg);
+    const elevM = sample.ok ? sample.elevation_m : loc.defaultElevM;
+    const obs = { latitude_deg: loc.latDeg, longitude_deg: loc.lonDeg, elevation_m: elevM };
+    const profile = core.compute_horizon_profile(grid, obs, {
+      azimuth_step_deg: 1.0,
+      max_distance_m: 50000.0,
+      ray_step_m: 50.0,
+      observer_height_m: 1.7,
+      enable_earth_curvature: true,
+      enable_refraction: true,
+      sea_level_mode: false,
+    });
+    const horizonAltitudes = core.horizon_profile_altitudes(profile);
+    const mesh = core.build_dem_mesh(grid, obs, 1.7, 1);
+    const width = grid.width;
+    const height = grid.height;
+    profile.delete();
+    grid.delete();
+    return { requestId: 0, ok: true, elevM, width, height, horizonAltitudes, mesh };
+  }
+
   async function loadLocationDem(loc: PresetLocation): Promise<void> {
     locInfo.textContent = `正在背景計算 ${loc.demFile}...`;
     const bytes = await fetchStaticBytes(`./data/${loc.demFile}`);
     const reqId = ++demReqSeq;
 
-    const workerResult = await new Promise<DemWorkerResponse>((resolve) => {
-      const handler = (ev: MessageEvent<DemWorkerResponse>) => {
-        if (ev.data.requestId === reqId) {
-          demWorker.removeEventListener('message', handler);
-          resolve(ev.data);
-        }
-      };
-      demWorker.addEventListener('message', handler);
-      const req: DemWorkerRequest = {
-        requestId: reqId,
-        baseUrl: document.baseURI,
-        bytes,
-        latDeg: loc.latDeg,
-        lonDeg: loc.lonDeg,
-        defaultElevM: loc.defaultElevM,
-      };
-      demWorker.postMessage(req);
-    });
+    let workerResult: DemWorkerResponse;
+    try {
+      workerResult = await new Promise<DemWorkerResponse>((resolve, reject) => {
+        const cleanup = () => {
+          demWorker.removeEventListener('message', onMsg);
+          demWorker.removeEventListener('error', onErr);
+          demWorker.removeEventListener('messageerror', onMsgErr);
+        };
+        const onMsg = (ev: MessageEvent<DemWorkerResponse>) => {
+          if (ev.data.requestId === reqId) {
+            cleanup();
+            resolve(ev.data);
+          }
+        };
+        const onErr = (ev: ErrorEvent) => {
+          cleanup();
+          reject(new Error(ev.message || 'Worker error'));
+        };
+        const onMsgErr = () => {
+          cleanup();
+          reject(new Error('Worker messageerror'));
+        };
+        demWorker.addEventListener('message', onMsg);
+        demWorker.addEventListener('error', onErr);
+        demWorker.addEventListener('messageerror', onMsgErr);
+        const req: DemWorkerRequest = {
+          requestId: reqId,
+          baseUrl: document.baseURI,
+          bytes,
+          latDeg: loc.latDeg,
+          lonDeg: loc.lonDeg,
+          defaultElevM: loc.defaultElevM,
+        };
+        demWorker.postMessage(req);
+      });
+    } catch {
+      workerResult = await computeDemOnMainThread(loc, bytes);
+    }
 
     if (reqId !== demReqSeq) return; // Superseded by newer selection
     if (!workerResult.ok) {
@@ -316,17 +380,17 @@ async function bootstrap(): Promise<void> {
       });
   }
 
-  // Load HYG stars, DSOs & default DEM in parallel
+  // Load HYG stars & DSOs immediately; load DEM asynchronously without blocking starfield
   const [hygBytes, dsoBytes] = await Promise.all([
     fetchStaticBytes('./data/stars_hyg.bin'),
     fetchStaticBytes('./data/dso_openngc.bin'),
-    loadLocationDem(state.location),
   ]);
   hygData = parseHygBinary(hygBytes.buffer as ArrayBuffer);
   renderer.uploadStars(hygData.buffer, hygData.count);
   dsoData = parseDsoBinary(dsoBytes.buffer as ArrayBuffer);
   renderer.uploadDsos(dsoData.buffer, dsoData.count);
   renderer.uploadConstellationLines(core.get_constellation_segments());
+  void loadLocationDem(state.location);
 
   // Wire UI events
   const shareBtn = document.getElementById('share-btn') as HTMLButtonElement;
@@ -889,4 +953,11 @@ async function bootstrap(): Promise<void> {
   requestAnimationFrame(frame);
 }
 
-void bootstrap();
+bootstrap().catch((err) => {
+  const pill = document.getElementById('status-pill');
+  const msg = err instanceof Error ? err.message : String(err);
+  if (pill) {
+    pill.innerHTML = `<span class="badge-warn">載入失敗：</span>${msg}`;
+  }
+  console.error('Astrographer-sim bootstrap failed:', err);
+});
