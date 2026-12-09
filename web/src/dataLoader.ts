@@ -284,6 +284,20 @@ async function idbPut(key: string, buf: ArrayBuffer): Promise<void> {
   }
 }
 
+export async function clearStaticCache(): Promise<void> {
+  try {
+    const db = await openCacheDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function fetchStaticBytes(relativePath: string): Promise<Uint8Array> {
   const cached = await idbGet(relativePath);
   if (cached) {

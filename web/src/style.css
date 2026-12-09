@@ -165,19 +165,67 @@ body {
   position: fixed;
   top: 64px;
   right: 12px;
-  width: min(330px, calc(100vw - 24px));
+  width: min(360px, calc(100vw - 24px));
   max-height: calc(100vh - 80px);
   overflow-y: auto;
   background: var(--panel-bg);
   backdrop-filter: blur(12px);
   border: 1px solid var(--panel-border);
   border-radius: 12px;
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   z-index: 20;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--panel-border);
+  padding-bottom: 8px;
+}
+
+.tab-btn {
+  flex: 1;
+  padding: 6px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(20, 28, 46, 0.6);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab-btn.active {
+  background: rgba(86, 194, 255, 0.22);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.tab-pane {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tab-pane.active {
+  display: flex;
+}
+
+.sky-label.dso {
+  color: #7ee3ff;
+}
+
+.az-tick {
+  position: absolute;
+  transform: translate(-50%, 8px);
+  font-size: 10px;
+  color: rgba(143, 211, 255, 0.72);
+  pointer-events: none;
 }
 
 .control-panel.hidden {

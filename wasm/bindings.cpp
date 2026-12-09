@@ -58,6 +58,33 @@ bool load_dem_from_float32_array(
     return out_grid.elevations_m.size() == static_cast<std::size_t>(width) * height;
 }
 
+/// 建立模擬示意山脈 DEM（對齊 desktop/terrain_surface.cpp::create_demo_mountain_dem）
+void create_demo_mountain_dem_js(double center_lat, double center_lon, double center_elev_m, star_core::DemGrid& grid) {
+    grid.width = 201;
+    grid.height = 201;
+    grid.cell_size_lat_deg = 0.001;
+    grid.cell_size_lon_deg = 0.001;
+    grid.origin_lat_deg = center_lat - 100.0 * grid.cell_size_lat_deg;
+    grid.origin_lon_deg = center_lon - 100.0 * grid.cell_size_lon_deg;
+    grid.nodata_value = -9999.0f;
+    grid.elevations_m.assign(static_cast<std::size_t>(grid.width) * grid.height, static_cast<float>(center_elev_m));
+    for (int r = 0; r < grid.height; ++r) {
+        for (int c = 0; c < grid.width; ++c) {
+            const double dx = static_cast<double>(c - 100);
+            const double dy = static_cast<double>(r - 100);
+            const double dist = std::sqrt(dx * dx + dy * dy);
+            const double angle = std::atan2(dx, dy);
+            const double ridge =
+                300.0 * std::sin(3.0 * angle + 0.5) +
+                220.0 * std::cos(5.0 * angle - 0.3) +
+                150.0 * std::sin(9.0 * angle);
+            const double bell = std::exp(-std::pow((dist - 55.0) / 22.0, 2.0));
+            grid.elevations_m[static_cast<std::size_t>(r) * grid.width + c] =
+                static_cast<float>(center_elev_m + std::max(0.0, ridge + 450.0) * bell);
+        }
+    }
+}
+
 /// 查詢指定經緯度之 DEM 海拔（回傳物件：{ ok, elevation_m }）
 val sample_dem_elevation_js(const star_core::DemGrid& grid, double lat_deg, double lon_deg) {
     double elev_m = 0.0;
@@ -719,6 +746,7 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
 
     function("load_dem_from_uint8_array", &load_dem_from_uint8_array);
     function("load_dem_from_float32_array", &load_dem_from_float32_array);
+    function("create_demo_mountain_dem", &create_demo_mountain_dem_js);
     function("sample_dem_elevation", &sample_dem_elevation_js);
     function("compute_horizon_profile", &star_core::compute_horizon_profile);
     function("query_horizon_altitude", &star_core::query_horizon_altitude);

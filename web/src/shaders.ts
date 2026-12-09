@@ -23,6 +23,7 @@ uniform float uStereoScale;
 uniform float uTanHalfFov;
 uniform float uAspect;
 uniform float uClarity;
+uniform int uShowMilkyWay;
 
 float mw_hash(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -90,7 +91,7 @@ void main() {
 
     // Procedural Milky Way band in J2000 Galactic coordinates
     float night_vis = (1.0 - smoothstep(-16.0, -7.0, sun_alt)) * (1.0 - moon_k * 0.72) * smoothstep(-0.02, 0.16, d_world.y) * clamp(uClarity, 0.0, 1.0);
-    if (night_vis > 0.01) {
+    if (uShowMilkyWay == 1 && night_vis > 0.01) {
         vec3 d_eq = normalize(uHorToEq * d_world);
         vec3 ngp = vec3(-0.867666, -0.198076, 0.455984);
         vec3 gc = vec3(-0.054876, -0.873437, -0.483835);
@@ -589,6 +590,7 @@ uniform float uMoonIllum;
 uniform int uShowContours;
 uniform int uEnableFog;
 uniform int uSeaLevelMode;
+uniform int uShadeMode;
 
 float t_hash(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -647,19 +649,29 @@ void main() {
     float n2 = t_noise(vWorldPos.xz * 0.14);
     float detail = n1 * 0.65 + n2 * 0.35;
 
-    vec3 base_col;
-    if (vElev <= 1.0) {
-        base_col = vec3(0.04, 0.09, 0.16);
+    vec3 out_col;
+    if (vElev <= 1.0 && uShadeMode == 0) {
+        out_col = vec3(0.04, 0.09, 0.16) * lighting;
+    } else if (uShadeMode == 0) {
+        vec3 c0 = (ht < 0.5)
+            ? mix(vec3(0.08, 0.17, 0.14), vec3(0.20, 0.31, 0.23), ht * 2.0)
+            : mix(vec3(0.20, 0.31, 0.23), vec3(0.45, 0.48, 0.54), (ht - 0.5) * 2.0);
+        out_col = c0 * lighting;
+    } else if (uShadeMode == 1) {
+        out_col = vec3(0.10 + 0.75 * ht, 0.50 * (1.0 - abs(ht - 0.5) * 1.4), 0.75 * (1.0 - ht) + 0.15);
+    } else if (uShadeMode == 2) {
+        out_col = n * 0.5 + 0.5;
+    } else if (uShadeMode == 3) {
+        out_col = vec3(0.22, 0.35, 0.30) * lighting;
     } else {
         float canopy = t_noise(vWorldPos.xz * 0.28);
         vec3 forest = mix(vec3(0.07, 0.21, 0.08), vec3(0.19, 0.43, 0.16), canopy * 0.7 + detail * 0.3);
         vec3 grass = mix(vec3(0.22, 0.36, 0.14), vec3(0.34, 0.46, 0.19), detail);
         vec3 cliff = mix(vec3(0.26, 0.25, 0.24), vec3(0.42, 0.40, 0.38), detail);
         vec3 veg = mix(forest, grass, smoothstep(0.45, 0.85, ht));
-        base_col = mix(veg, cliff, smoothstep(0.35, 0.68, slope));
+        vec3 base_col = mix(veg, cliff, smoothstep(0.35, 0.68, slope));
+        out_col = base_col * lighting;
     }
-
-    vec3 out_col = base_col * lighting;
 
     if (uShowContours == 1) {
         float c_val = abs(fract(vElev / 200.0) - 0.5);
@@ -677,5 +689,56 @@ void main() {
     out_col = mix(out_col, mapped_col, 0.45);
 
     FragColor = vec4(out_col, 1.0);
+}
+`;
+
+export const CUSTOM_PLATE_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aEqVec;
+layout(location = 1) in vec2 aUv;
+
+uniform mat3 uEqToHor;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform int uProjMode;
+uniform float uStereoScale;
+uniform float uAspect;
+uniform float uSkyRadius;
+
+out vec2 vUv;
+out float vClipZ;
+
+void main() {
+    vec3 hor_dir = uEqToHor * aEqVec;
+    vec4 pv = uView * vec4(hor_dir * uSkyRadius, 1.0);
+    if (uProjMode == 0) {
+        float d = max(0.001, length(pv.xyz));
+        vec3 u = pv.xyz / d;
+        vClipZ = 0.60 - u.z;
+        float denom = max(0.20, 1.0 - min(u.z, 0.80));
+        float sx = (u.x / denom) * uStereoScale / uAspect;
+        float sy = (u.y / denom) * uStereoScale;
+        gl_Position = vec4(sx, sy, 0.993, 1.0);
+    } else {
+        vClipZ = 1.0;
+        gl_Position = uProj * pv;
+    }
+    vUv = aUv;
+}
+`;
+
+export const CUSTOM_PLATE_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in float vClipZ;
+out vec4 FragColor;
+
+uniform sampler2D uPlateTex;
+uniform float uAlpha;
+
+void main() {
+    if (vClipZ < 0.0) discard;
+    vec4 c = texture(uPlateTex, vUv);
+    FragColor = vec4(c.rgb, c.a * uAlpha);
 }
 `;

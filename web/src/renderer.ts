@@ -2,6 +2,8 @@ import {
   BASIC_FRAG,
   BASIC_VERT,
   CLOUD_FRAG,
+  CUSTOM_PLATE_FRAG,
+  CUSTOM_PLATE_VERT,
   DSO_FRAG,
   EQ_LINE_FRAG,
   EQ_LINE_VERT,
@@ -42,15 +44,23 @@ export interface RenderFrameParams {
   showEqGrid: boolean;
   showHorizonLine: boolean;
   showTerrain: boolean;
+  terrainShadeMode: number;
+  terrainWireframe: boolean;
   seaLevelMode: boolean;
   pureSkyMode: boolean;
   showContours: boolean;
   enableFog: boolean;
+  showStars: boolean;
+  showMilkyWay: boolean;
+  autoTwilight: boolean;
   showConstellations: boolean;
   showDso: boolean;
   showPlanets: boolean;
   showSatellites: boolean;
   showClouds: boolean;
+  showCustomPlate: boolean;
+  customPlateAlpha: number;
+  customPlateAdditive: boolean;
   cloudLow: number;
   cloudMid: number;
   cloudHigh: number;
@@ -100,6 +110,16 @@ export class WebGLSkyRenderer {
   private readonly basicProg: WebGLProgram;
   private readonly terrainProg: WebGLProgram;
   private readonly terrainBlitProg: WebGLProgram;
+  private readonly plateProg: WebGLProgram;
+
+  private readonly plateVao: WebGLVertexArrayObject;
+  private readonly plateVbo: WebGLBuffer;
+  private readonly plateEbo: WebGLBuffer;
+  private plateTex: WebGLTexture | null = null;
+  private plateIndexCount = 0;
+
+  private readonly terrainWireEbo: WebGLBuffer;
+  private terrainWireIndexCount = 0;
 
   private readonly terrainCubeFbo: WebGLFramebuffer;
   private readonly terrainCubeTex: WebGLTexture;
@@ -177,6 +197,20 @@ export class WebGLSkyRenderer {
     this.basicProg = createProgram(gl, BASIC_VERT, BASIC_FRAG);
     this.terrainProg = createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG);
     this.terrainBlitProg = createProgram(gl, QUAD_VERT, TERRAIN_CUBEMAP_BLIT_FRAG);
+    this.plateProg = createProgram(gl, CUSTOM_PLATE_VERT, CUSTOM_PLATE_FRAG);
+
+    this.plateVao = gl.createVertexArray()!;
+    this.plateVbo = gl.createBuffer()!;
+    this.plateEbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.plateVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 5 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 5 * 4, 3 * 4);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.plateEbo);
+
+    this.terrainWireEbo = gl.createBuffer()!;
 
     // Cubemap FBO for artifact-free Stereographic terrain reprojection
     const C = WebGLSkyRenderer.kCubeSize;
@@ -512,8 +546,104 @@ export class WebGLSkyRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainEbo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
     this.terrainIndexCount = mesh.indices.length;
+
+    // Build wireframe line indices from triangle indices
+    const triCnt = Math.floor(mesh.indices.length / 3);
+    const wire = new Uint32Array(triCnt * 6);
+    for (let i = 0; i < triCnt; i++) {
+      const a = mesh.indices[i * 3 + 0];
+      const b = mesh.indices[i * 3 + 1];
+      const c = mesh.indices[i * 3 + 2];
+      const o = i * 6;
+      wire[o + 0] = a; wire[o + 1] = b;
+      wire[o + 2] = b; wire[o + 3] = c;
+      wire[o + 4] = c; wire[o + 5] = a;
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainWireEbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wire, gl.STATIC_DRAW);
+    this.terrainWireIndexCount = wire.length;
+    gl.bindVertexArray(this.terrainVao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainEbo);
+    gl.bindVertexArray(null);
+
     this.terrainMinElev = mesh.minElev;
     this.terrainMaxElev = mesh.maxElev;
+  }
+
+  uploadCustomPlateImage(img: ImageBitmap): void {
+    const gl = this.gl;
+    if (!this.plateTex) this.plateTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.plateTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  }
+
+  updateCustomPlateGeometry(raHours: number, decDeg: number, wArcmin: number, hArcmin: number, paDeg: number): void {
+    const gl = this.gl;
+    const raR = (raHours * 15 * Math.PI) / 180;
+    const decR = (decDeg * Math.PI) / 180;
+    const c = {
+      x: Math.cos(decR) * Math.cos(raR),
+      y: Math.cos(decR) * Math.sin(raR),
+      z: Math.sin(decR),
+    };
+    const north = {
+      x: -Math.sin(decR) * Math.cos(raR),
+      y: -Math.sin(decR) * Math.sin(raR),
+      z: Math.cos(decR),
+    };
+    const east = { x: -Math.sin(raR), y: Math.cos(raR), z: 0 };
+    const pa = (paDeg * Math.PI) / 180;
+    const cosP = Math.cos(pa);
+    const sinP = Math.sin(pa);
+    const uAxis = {
+      x: east.x * cosP + north.x * sinP,
+      y: east.y * cosP + north.y * sinP,
+      z: east.z * cosP + north.z * sinP,
+    };
+    const vAxis = {
+      x: -east.x * sinP + north.x * cosP,
+      y: -east.y * sinP + north.y * cosP,
+      z: -east.z * sinP + north.z * cosP,
+    };
+    const hw = ((wArcmin / 60) * 0.5 * Math.PI) / 180;
+    const hh = ((hArcmin / 60) * 0.5 * Math.PI) / 180;
+    const N = 8;
+    const verts: number[] = [];
+    const idx: number[] = [];
+    for (let r = 0; r <= N; r++) {
+      const vt = r / N;
+      const dy = (0.5 - vt) * 2 * hh;
+      for (let col = 0; col <= N; col++) {
+        const ut = col / N;
+        const dx = (ut - 0.5) * 2 * hw;
+        const vx = c.x + uAxis.x * dx + vAxis.x * dy;
+        const vy = c.y + uAxis.y * dx + vAxis.y * dy;
+        const vz = c.z + uAxis.z * dx + vAxis.z * dy;
+        const len = Math.hypot(vx, vy, vz);
+        verts.push(vx / len, vy / len, vz / len, ut, vt);
+      }
+    }
+    for (let r = 0; r < N; r++) {
+      for (let col = 0; col < N; col++) {
+        const i00 = r * (N + 1) + col;
+        const i10 = i00 + 1;
+        const i01 = i00 + (N + 1);
+        const i11 = i01 + 1;
+        idx.push(i00, i10, i01, i10, i11, i01);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.plateEbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.DYNAMIC_DRAW);
+    gl.bindVertexArray(this.plateVao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.plateEbo);
+    gl.bindVertexArray(null);
+    this.plateIndexCount = idx.length;
   }
 
   resize(cssWidth: number, cssHeight: number, dpr: number): void {
@@ -549,9 +679,10 @@ export class WebGLSkyRenderer {
     const sunDir = normalizeVec3(horizontalToCartesian(p.sunAzDeg, p.sunAltDeg, 1));
     const moonDir = normalizeVec3(horizontalToCartesian(p.moonAzDeg, p.moonAltDeg, 1));
 
-    // Base sky zenith color
-    const dayK = Math.max(0, Math.min(1, (p.sunAltDeg + 2) / 18));
-    const twiK = Math.max(0, Math.min(1, (p.sunAltDeg + 18) / 16)) * (1 - dayK);
+    // Base sky zenith color (respect autoTwilight)
+    const effSunAlt = p.autoTwilight ? p.sunAltDeg : -25.0;
+    const dayK = Math.max(0, Math.min(1, (effSunAlt + 2) / 18));
+    const twiK = Math.max(0, Math.min(1, (effSunAlt + 18) / 16)) * (1 - dayK);
     const baseSkyR = 0.008 + 0.06 * twiK + 0.16 * dayK;
     const baseSkyG = 0.013 + 0.11 * twiK + 0.38 * dayK;
     const baseSkyB = 0.028 + 0.24 * twiK + 0.78 * dayK;
@@ -572,7 +703,7 @@ export class WebGLSkyRenderer {
     gl.useProgram(this.skyProg);
     gl.uniformMatrix3fv(gl.getUniformLocation(this.skyProg, 'uInvRot'), false, invRot);
     gl.uniformMatrix3fv(gl.getUniformLocation(this.skyProg, 'uHorToEq'), false, horToEq);
-    gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uSunDirAlt'), sunDir.x, sunDir.y, sunDir.z, p.sunAltDeg);
+    gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uSunDirAlt'), sunDir.x, sunDir.y, sunDir.z, effSunAlt);
     gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uMoonDirAlt'), moonDir.x, moonDir.y, moonDir.z, p.moonAltDeg);
     gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uBaseSkyMoonIllum'), baseSkyR, baseSkyG, baseSkyB, p.moonIllum);
     gl.uniform1i(gl.getUniformLocation(this.skyProg, 'uProjMode'), activeProj);
@@ -580,11 +711,32 @@ export class WebGLSkyRenderer {
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uTanHalfFov'), tanHalfFov);
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uAspect'), aspect);
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uClarity'), p.clarity);
+    gl.uniform1i(gl.getUniformLocation(this.skyProg, 'uShowMilkyWay'), p.showMilkyWay ? 1 : 0);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+    // 1b. Custom Plate Overlay Pass
+    if (p.showCustomPlate && this.plateTex && this.plateIndexCount > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, p.customPlateAdditive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.plateProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.plateProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.plateProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.plateProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.plateProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.plateProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.plateProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.plateProg, 'uSkyRadius'), 79800);
+      gl.uniform1f(gl.getUniformLocation(this.plateProg, 'uAlpha'), p.customPlateAlpha);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.plateTex);
+      gl.uniform1i(gl.getUniformLocation(this.plateProg, 'uPlateTex'), 0);
+      gl.bindVertexArray(this.plateVao);
+      gl.drawElements(gl.TRIANGLES, this.plateIndexCount, gl.UNSIGNED_SHORT, 0);
+    }
+
     // 2. Stars Pass (additive blending, no depth write)
-    if (this.starCount > 0 && dayK < 0.85) {
+    if (p.showStars && this.starCount > 0 && dayK < 0.85) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.starProg);
@@ -757,7 +909,22 @@ export class WebGLSkyRenderer {
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uShowContours'), p.showContours ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uEnableFog'), p.enableFog ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uSeaLevelMode'), p.seaLevelMode ? 1 : 0);
+      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uShadeMode'), p.terrainShadeMode);
       gl.bindVertexArray(this.terrainVao);
+      const useWire = p.terrainWireframe && this.terrainWireIndexCount > 0;
+      if (useWire) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainWireEbo);
+      } else {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainEbo);
+      }
+      const drawTerrainGeom = () => {
+        gl.drawElements(
+          useWire ? gl.LINES : gl.TRIANGLES,
+          useWire ? this.terrainWireIndexCount : this.terrainIndexCount,
+          gl.UNSIGNED_INT,
+          0,
+        );
+      };
 
       if (activeProj === 1) {
         gl.disable(gl.BLEND);
@@ -768,7 +935,7 @@ export class WebGLSkyRenderer {
         gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uProjMode'), 1);
         gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uStereoScale'), stereoScale);
         gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uAspect'), aspect);
-        gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
+        drawTerrainGeom();
         gl.disable(gl.DEPTH_TEST);
       } else {
         const C = WebGLSkyRenderer.kCubeSize;
@@ -794,7 +961,7 @@ export class WebGLSkyRenderer {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           gl.uniformMatrix4fv(viewLoc, false, this.terrainCubeViews[f]);
-          gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
+          drawTerrainGeom();
         }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);

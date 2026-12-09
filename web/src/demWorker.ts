@@ -13,11 +13,15 @@ export interface DemWorkerRequest {
     cellSizeLonDeg: number;
     elevations: Float32Array;
   };
+  demoMountain?: boolean;
   latDeg: number;
   lonDeg: number;
   defaultElevM: number;
+  eyeHeightM: number;
   seaLevelMode: boolean;
   clampAboveDem: boolean;
+  enableCurvature: boolean;
+  enableRefraction: boolean;
 }
 
 export interface DemWorkerResponse {
@@ -58,24 +62,44 @@ function getCore(baseUrl: string): Promise<StarCoreModule> {
 }
 
 self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
-  const { requestId, baseUrl, bytes, customGrid, latDeg, lonDeg, defaultElevM, seaLevelMode, clampAboveDem } = e.data;
+  const {
+    requestId,
+    baseUrl,
+    bytes,
+    customGrid,
+    demoMountain,
+    latDeg,
+    lonDeg,
+    defaultElevM,
+    eyeHeightM,
+    seaLevelMode,
+    clampAboveDem,
+    enableCurvature,
+    enableRefraction,
+  } = e.data;
   try {
     const core = await getCore(baseUrl);
     const grid = new core.DemGrid();
-    const ok = seaLevelMode
-      ? false
-      : customGrid
-        ? core.load_dem_from_float32_array(
-            customGrid.width,
-            customGrid.height,
-            customGrid.originLatDeg,
-            customGrid.originLonDeg,
-            customGrid.cellSizeLatDeg,
-            customGrid.cellSizeLonDeg,
-            customGrid.elevations,
-            grid,
-          )
-        : core.load_dem_from_uint8_array(bytes, grid);
+    let ok = false;
+    if (!seaLevelMode) {
+      if (demoMountain) {
+        core.create_demo_mountain_dem(latDeg, lonDeg, defaultElevM, grid);
+        ok = true;
+      } else if (customGrid) {
+        ok = core.load_dem_from_float32_array(
+          customGrid.width,
+          customGrid.height,
+          customGrid.originLatDeg,
+          customGrid.originLonDeg,
+          customGrid.cellSizeLatDeg,
+          customGrid.cellSizeLonDeg,
+          customGrid.elevations,
+          grid,
+        );
+      } else {
+        ok = core.load_dem_from_uint8_array(bytes, grid);
+      }
+    }
     if (!seaLevelMode && !ok) {
       grid.delete();
       const resp: DemWorkerResponse = {
@@ -110,13 +134,21 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
       azimuth_step_deg: 1.0,
       max_distance_m: 50000.0,
       ray_step_m: 50.0,
-      observer_height_m: 1.7,
-      enable_earth_curvature: true,
-      enable_refraction: true,
+      observer_height_m: eyeHeightM,
+      enable_earth_curvature: enableCurvature,
+      enable_refraction: enableRefraction,
       sea_level_mode: seaLevelMode,
     });
     const horizonAltitudes = core.horizon_profile_altitudes(profile);
-    const mesh = core.build_dem_mesh(grid, obs, 1.7, clampAboveDem, seaLevelMode, true, true);
+    const mesh = core.build_dem_mesh(
+      grid,
+      obs,
+      eyeHeightM,
+      clampAboveDem,
+      seaLevelMode,
+      enableCurvature,
+      enableRefraction,
+    );
     const width = grid.width;
     const height = grid.height;
 

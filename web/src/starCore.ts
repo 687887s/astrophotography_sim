@@ -205,6 +205,7 @@ export interface StarCoreModule {
   horizontal_to_equatorial(hz: HorizontalCoord, observer: GeoLocation, utc: UtcDateTime): EquatorialCoord;
   compute_sun_equatorial(jd: number): EquatorialCoord;
   compute_moon_state(jd: number): MoonState;
+  compute_hour_angle_hours(eq: EquatorialCoord, observer: GeoLocation, utc: UtcDateTime): number;
   compute_parallactic_angle_deg(eq: EquatorialCoord, observer: GeoLocation, utc: UtcDateTime): number;
 
   load_dem_from_uint8_array(bytes: Uint8Array, outGrid: DemGridHandle): boolean;
@@ -218,6 +219,7 @@ export interface StarCoreModule {
     elevations: Float32Array,
     outGrid: DemGridHandle,
   ): boolean;
+  create_demo_mountain_dem(centerLat: number, centerLon: number, centerElevM: number, outGrid: DemGridHandle): void;
   sample_dem_elevation(grid: DemGridHandle, latDeg: number, lonDeg: number): { ok: boolean; elevation_m: number };
   compute_horizon_profile(grid: DemGridHandle, observer: GeoLocation, config: HorizonConfig): HorizonProfileHandle;
   query_horizon_altitude(profile: HorizonProfileHandle, azimuthDeg: number): number;
