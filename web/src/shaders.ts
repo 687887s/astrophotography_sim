@@ -445,7 +445,7 @@ void main() {
     vec3 d_world = normalize(uInvRot * u_cam);
     if (d_world.y <= 0.002) discard;
 
-    float horizon_fade = smoothstep(0.002, 0.13, d_world.y);
+    float horizon_fade = smoothstep(0.04, 0.18, d_world.y);
     float time_sec = uLightDirTime.w;
     vec3 light_dir = uLightDirTime.xyz;
     float cloud_low = uCloudParams.x;
@@ -590,6 +590,22 @@ uniform int uShowContours;
 uniform int uEnableFog;
 uniform int uSeaLevelMode;
 
+float t_hash(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float t_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(t_hash(i), t_hash(i + vec2(1.0, 0.0)), u.x),
+        mix(t_hash(i + vec2(0.0, 1.0)), t_hash(i + vec2(1.0, 1.0)), u.x),
+        u.y);
+}
+
 void main() {
     if (vClipZ < 0.0) discard;
 
@@ -626,14 +642,21 @@ void main() {
 
     float span = max(50.0, uMaxElev - uSkyColorMinElev.w);
     float ht = clamp((vElev - uSkyColorMinElev.w) / span, 0.0, 1.0);
+    float slope = 1.0 - clamp(n.y, 0.0, 1.0);
+    float n1 = t_noise(vWorldPos.xz * 0.035);
+    float n2 = t_noise(vWorldPos.xz * 0.14);
+    float detail = n1 * 0.65 + n2 * 0.35;
 
     vec3 base_col;
     if (vElev <= 1.0) {
         base_col = vec3(0.04, 0.09, 0.16);
-    } else if (ht < 0.5) {
-        base_col = mix(vec3(0.08, 0.17, 0.14), vec3(0.20, 0.31, 0.23), ht * 2.0);
     } else {
-        base_col = mix(vec3(0.20, 0.31, 0.23), vec3(0.45, 0.48, 0.54), (ht - 0.5) * 2.0);
+        float canopy = t_noise(vWorldPos.xz * 0.28);
+        vec3 forest = mix(vec3(0.07, 0.21, 0.08), vec3(0.19, 0.43, 0.16), canopy * 0.7 + detail * 0.3);
+        vec3 grass = mix(vec3(0.22, 0.36, 0.14), vec3(0.34, 0.46, 0.19), detail);
+        vec3 cliff = mix(vec3(0.26, 0.25, 0.24), vec3(0.42, 0.40, 0.38), detail);
+        vec3 veg = mix(forest, grass, smoothstep(0.45, 0.85, ht));
+        base_col = mix(veg, cliff, smoothstep(0.35, 0.68, slope));
     }
 
     vec3 out_col = base_col * lighting;
