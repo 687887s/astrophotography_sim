@@ -3,6 +3,8 @@ build/
 build-*/
 dist/
 *.zip
+web/node_modules/
+web/dist/
 
 # Python cache
 __pycache__/

@@ -1,0 +1,36 @@
+name: Build & Deploy Web (Wasm)
+
+on:
+  push:
+    branches:
+      - web
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-wasm-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout web branch
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Configure & Build star_core_wasm
+        run: |
+          emcmake cmake -B build-wasm \
+            -DSTAR_BUILD_DESKTOP=OFF \
+            -DSTAR_BUILD_TESTS=OFF \
+            -DSTAR_BUILD_WASM=ON
+          cmake --build build-wasm
+
+      - name: Verify Wasm artifacts
+        run: |
+          ls -lh build-wasm/wasm/star_core.mjs build-wasm/wasm/star_core.wasm
