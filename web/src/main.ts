@@ -1141,30 +1141,26 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Update HUD sky labels & text (~5 Hz)
-    if (now - lastHudUpdate > 200) {
-      lastHudUpdate = now;
-      if (state.timeSpeed !== 0) syncTimeInput();
+    // Update sky labels every frame so they stay locked to stars/planets/satellites during pan & time-lapse
+    let lblIdx = 0;
+    const placed: Array<{ x: number; y: number }> = [];
+    const tryPlaceLabel = (text: string, cls: string, az: number, alt: number) => {
+      if (!state.showLabels || lblIdx >= MAX_SKY_LABELS || alt < 0) return;
+      const pos = projectAzAlt(az, alt, view, proj, activeProj, stereoScale, aspect);
+      if (!pos) return;
+      for (const p of placed) {
+        if (Math.abs(p.x - pos.x) < 68 && Math.abs(p.y - pos.y) < 18) return;
+      }
+      placed.push(pos);
+      const el = skyLabelEls[lblIdx++];
+      el.className = `sky-label ${cls}`;
+      el.textContent = text;
+      el.style.left = `${pos.x}px`;
+      el.style.top = `${pos.y}px`;
+      el.style.display = 'block';
+    };
 
-      // Sky labels (planets, sunlit sats, brightest stars) with simple overlap check
-      let lblIdx = 0;
-      const placed: Array<{ x: number; y: number }> = [];
-      const tryPlaceLabel = (text: string, cls: string, az: number, alt: number) => {
-        if (!state.showLabels || lblIdx >= MAX_SKY_LABELS || alt < 0) return;
-        const pos = projectAzAlt(az, alt, view, proj, activeProj, stereoScale, aspect);
-        if (!pos) return;
-        for (const p of placed) {
-          if (Math.abs(p.x - pos.x) < 68 && Math.abs(p.y - pos.y) < 18) return;
-        }
-        placed.push(pos);
-        const el = skyLabelEls[lblIdx++];
-        el.className = `sky-label ${cls}`;
-        el.textContent = text;
-        el.style.left = `${pos.x}px`;
-        el.style.top = `${pos.y}px`;
-        el.style.display = 'block';
-      };
-
+    if (state.showLabels) {
       if (state.showPlanets && sunHz.altitude_deg < 10) {
         for (const p of cachedPlanets) {
           const hz = core.equatorial_to_horizontal({ ra_hours: p.ra_hours, dec_deg: p.dec_deg }, obs, utc);
@@ -1185,9 +1181,15 @@ async function bootstrap(): Promise<void> {
           tryPlaceLabel(s.name, '', hz.azimuth_deg, hz.altitude_deg);
         }
       }
-      for (let i = lblIdx; i < MAX_SKY_LABELS; i++) {
-        skyLabelEls[i].style.display = 'none';
-      }
+    }
+    for (let i = lblIdx; i < MAX_SKY_LABELS; i++) {
+      skyLabelEls[i].style.display = 'none';
+    }
+
+    // Update HUD text (~5 Hz)
+    if (now - lastHudUpdate > 200) {
+      lastHudUpdate = now;
+      if (state.timeSpeed !== 0) syncTimeInput();
 
       statusPill.innerHTML =
         `<strong>${state.location.label}</strong> · ${formatLocalDisplay(state.simUtcMs, state.location.tzOffsetHours)}<br>` +
