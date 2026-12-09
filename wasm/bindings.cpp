@@ -218,7 +218,7 @@ val build_dem_mesh_js(
         }
     }
 
-    // 延伸 120 km 外圍大地裙邊，消除 DEM 圖磚邊界矩形缺口
+    // 延伸多段式外圍大地裙邊 (25km -> 45km -> 80km -> 120km)，消除 15km 圖磚邊界接縫
     std::vector<std::uint32_t> border_inner;
     border_inner.reserve(static_cast<std::size_t>(2 * (rows + cols) - 4));
     for (int c = 0; c < cols; ++c) border_inner.push_back(static_cast<std::uint32_t>(c));
@@ -226,42 +226,55 @@ val build_dem_mesh_js(
     for (int c = cols - 1; c >= 0; --c) border_inner.push_back(static_cast<std::uint32_t>((rows - 1) * cols + c));
     for (int r = rows - 2; r >= 1; --r) border_inner.push_back(static_cast<std::uint32_t>(r * cols));
 
-    const std::uint32_t base_v = static_cast<std::uint32_t>(rows * cols);
+    const float skirt_radii[4] = {25000.0f, 45000.0f, 80000.0f, 120000.0f};
     const std::size_t b_cnt = border_inner.size();
-    for (std::size_t i = 0; i < b_cnt; ++i) {
-        const std::uint32_t bi = border_inner[i];
-        const float bx = pos_elev[static_cast<std::size_t>(bi) * 4 + 0];
-        const float bz = pos_elev[static_cast<std::size_t>(bi) * 4 + 2];
-        const float be = pos_elev[static_cast<std::size_t>(bi) * 4 + 3];
-        const float len = std::max(1.0f, std::sqrt(bx * bx + bz * bz));
-        const float sx = (bx / len) * 120000.0f;
-        const float sz = (bz / len) * 120000.0f;
-        const double d2 = static_cast<double>(sx) * sx + static_cast<double>(sz) * sz;
-        const float sy = static_cast<float>((static_cast<double>(be) - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM));
+    std::vector<std::uint32_t> prev_ring = border_inner;
+    std::uint32_t total_verts = static_cast<std::uint32_t>(rows * cols);
 
-        pos_elev.push_back(sx);
-        pos_elev.push_back(sy);
-        pos_elev.push_back(sz);
-        pos_elev.push_back(be);
-        normals.push_back(0.0f);
-        normals.push_back(1.0f);
-        normals.push_back(0.0f);
-    }
-    for (std::size_t i = 0; i < b_cnt; ++i) {
-        const std::size_t next = (i + 1) % b_cnt;
-        const std::uint32_t i0 = border_inner[i];
-        const std::uint32_t i1 = border_inner[next];
-        const std::uint32_t o0 = base_v + static_cast<std::uint32_t>(i);
-        const std::uint32_t o1 = base_v + static_cast<std::uint32_t>(next);
-        indices.push_back(i0);
-        indices.push_back(o0);
-        indices.push_back(o1);
-        indices.push_back(i0);
-        indices.push_back(o1);
-        indices.push_back(i1);
+    for (int ring = 0; ring < 4; ++ring) {
+        const float target_r = skirt_radii[ring];
+        const float t_drop = static_cast<float>(ring + 1) / 4.0f;
+        const std::uint32_t ring_base = total_verts;
+        std::vector<std::uint32_t> curr_ring(b_cnt);
+
+        for (std::size_t i = 0; i < b_cnt; ++i) {
+            const std::uint32_t bi = border_inner[i];
+            const float bx = pos_elev[static_cast<std::size_t>(bi) * 4 + 0];
+            const float bz = pos_elev[static_cast<std::size_t>(bi) * 4 + 2];
+            const float be = pos_elev[static_cast<std::size_t>(bi) * 4 + 3];
+            const float len = std::max(1.0f, std::sqrt(bx * bx + bz * bz));
+            const float r_use = std::max(len + 1000.0f * static_cast<float>(ring + 1), target_r);
+            const float sx = (bx / len) * r_use;
+            const float sz = (bz / len) * r_use;
+            const float se = be + (static_cast<float>(min_elev) - be) * t_drop;
+            const double d2 = static_cast<double>(sx) * sx + static_cast<double>(sz) * sz;
+            const float sy = static_cast<float>((static_cast<double>(se) - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM));
+
+            pos_elev.push_back(sx);
+            pos_elev.push_back(sy);
+            pos_elev.push_back(sz);
+            pos_elev.push_back(se);
+            normals.push_back(0.0f);
+            normals.push_back(1.0f);
+            normals.push_back(0.0f);
+            curr_ring[i] = ring_base + static_cast<std::uint32_t>(i);
+        }
+
+        for (std::size_t i = 0; i < b_cnt; ++i) {
+            const std::size_t next = (i + 1) % b_cnt;
+            indices.push_back(prev_ring[i]);
+            indices.push_back(curr_ring[i]);
+            indices.push_back(curr_ring[next]);
+            indices.push_back(prev_ring[i]);
+            indices.push_back(curr_ring[next]);
+            indices.push_back(prev_ring[next]);
+        }
+
+        prev_ring = std::move(curr_ring);
+        total_verts += static_cast<std::uint32_t>(b_cnt);
     }
 
-    result.set("vertexCount", static_cast<int>(base_v + b_cnt));
+    result.set("vertexCount", static_cast<int>(total_verts));
     result.set("minElev", min_elev);
     result.set("maxElev", max_elev);
     result.set("posElev", val::global("Float32Array").new_(typed_memory_view(pos_elev.size(), pos_elev.data())));
