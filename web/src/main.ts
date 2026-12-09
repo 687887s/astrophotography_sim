@@ -111,10 +111,17 @@ interface AppState {
   customPlateAlpha: number;
   lockTarget: boolean;
   hideAllUi: boolean;
+  evfMode: boolean;
+  savedFovDeg: number;
+  uiScale: number;
+  showDownloadWin: boolean;
+  showWeatherWin: boolean;
+  showPlannerWin: boolean;
+  plannerSubTab: 'tonight' | '30days';
   selectedTarget: SelectedTarget | null;
 }
 
-const CFG_STORAGE_KEY = 'astrographer_web_cfg_v2';
+const CFG_STORAGE_KEY = 'astrographer_web_cfg_v4';
 
 function loadSavedConfig(): Partial<AppState> & { locId?: string; customLat?: number; customLon?: number } {
   try {
@@ -186,9 +193,9 @@ async function bootstrap(): Promise<void> {
     elevM: saved.elevM ?? urlLoc.defaultElevM,
     eyeHeightM: saved.eyeHeightM ?? 1.7,
     autoTz: saved.autoTz ?? true,
-    yawDeg: parseNum('yaw', saved.yawDeg ?? 165),
+    yawDeg: parseNum('yaw', saved.yawDeg ?? 160),
     pitchDeg: parseNum('pitch', saved.pitchDeg ?? 22),
-    fovDeg: Math.max(0.5, Math.min(200, parseNum('fov', saved.fovDeg ?? 75))),
+    fovDeg: Math.max(0.5, Math.min(200, parseNum('fov', saved.fovDeg ?? 70))),
     projMode: saved.projMode ?? 2,
     simUtcMs: parseNum('t', Date.UTC(2026, 6, 15, 14, 30, 0)),
     timeSpeed: 0,
@@ -204,24 +211,24 @@ async function bootstrap(): Promise<void> {
     showLabels: saved.showLabels ?? true,
     showAzTicks: saved.showAzTicks ?? true,
     showGrid: saved.showGrid ?? true,
-    showEqGrid: saved.showEqGrid ?? false,
+    showEqGrid: saved.showEqGrid ?? true,
     showMoonOrbit: saved.showMoonOrbit ?? false,
-    hideOccludedStars: saved.hideOccludedStars ?? false,
+    hideOccludedStars: saved.hideOccludedStars ?? true,
     autoTwilight: saved.autoTwilight ?? true,
     showHorizonLine: saved.showHorizonLine ?? true,
     showTerrain: saved.showTerrain ?? true,
-    terrainShadeMode: saved.terrainShadeMode ?? 4,
+    terrainShadeMode: saved.terrainShadeMode ?? 0,
     terrainWireframe: saved.terrainWireframe ?? false,
     seaLevelMode: urlLoc.id === 'pacific',
     pureSkyMode: saved.pureSkyMode ?? false,
     clampAboveDem: saved.clampAboveDem ?? true,
     enableCurvature: saved.enableCurvature ?? true,
     enableRefraction: saved.enableRefraction ?? true,
-    showContours: saved.showContours ?? false,
+    showContours: saved.showContours ?? true,
     enableFog: saved.enableFog ?? true,
-    showClouds: saved.showClouds ?? true,
+    showClouds: saved.showClouds ?? false,
     autoWeatherClouds: saved.autoWeatherClouds ?? true,
-    manualCloudPct: saved.manualCloudPct ?? 10,
+    manualCloudPct: saved.manualCloudPct ?? 35,
     terrariumRadiusKm: saved.terrariumRadiusKm ?? 16,
     terrariumZoom: saved.terrariumZoom ?? 11,
     sensorIdx: saved.sensorIdx ?? 0,
@@ -248,6 +255,13 @@ async function bootstrap(): Promise<void> {
     customPlateAlpha: 0.85,
     lockTarget: false,
     hideAllUi: false,
+    evfMode: false,
+    savedFovDeg: 95,
+    uiScale: saved.uiScale ?? 1.0,
+    showDownloadWin: false,
+    showWeatherWin: false,
+    showPlannerWin: false,
+    plannerSubTab: 'tonight',
     selectedTarget: null,
   };
 
@@ -272,62 +286,102 @@ async function bootstrap(): Promise<void> {
     <div class="top-bar" id="top-bar">
       <div class="status-pill" id="status-pill">正在載入 <strong>star_core.wasm</strong> 與星表...</div>
       <div style="display:flex;gap:8px;">
-        <button class="toggle-btn" id="btn-fullscreen">全螢幕</button>
         <button class="toggle-btn" id="share-btn">分享</button>
         <button class="toggle-btn" id="toggle-panel-btn">隱藏面板</button>
       </div>
     </div>
 
     <div class="quick-bar" id="quick-bar">
-      <button id="qb-m1mo">-1月</button>
-      <button id="qb-p1mo">+1月</button>
+      <button data-qspeed="-600">-600x</button>
+      <button data-qspeed="-60">-60x</button>
+      <button data-qspeed="0" class="active">暫停</button>
+      <button data-qspeed="1">1x</button>
+      <button data-qspeed="60">60x</button>
+      <button data-qspeed="600">600x</button>
+      <button data-qspeed="3600">3600x</button>
       <button id="qb-m1h">-1h</button>
       <button id="qb-p1h">+1h</button>
       <button id="qb-now">現在</button>
-      <button data-az="0">N</button>
-      <button data-az="90">E</button>
-      <button data-az="180">S</button>
-      <button data-az="270">W</button>
+      <span class="qb-sep">|</span>
+      <button data-qmount="0" class="${state.mountMode === 0 ? 'mount-active' : ''}">三腳架</button>
+      <button data-qmount="1" class="${state.mountMode === 1 ? 'mount-active' : ''}">經緯儀</button>
+      <button data-qmount="2" class="${state.mountMode === 2 ? 'mount-active' : ''}">赤道儀</button>
+      <button id="qb-frame" class="${state.showCameraFrame ? 'active' : ''}">構圖框</button>
+      <button id="qb-evf" class="${state.evfMode ? 'evf-active' : ''}">相機視角</button>
+      <span class="qb-sep">|</span>
+      <button id="qb-altaz" class="${state.showGrid ? 'active' : ''}">地平</button>
+      <button id="qb-eq" class="${state.showEqGrid ? 'active' : ''}">赤道</button>
+      <button id="qb-azticks" class="${state.showAzTicks ? 'active' : ''}">方位</button>
+      <button id="qb-clouds" class="${state.showClouds ? 'active' : ''}">雲層</button>
+      <button id="qb-puresky" class="${state.pureSkyMode ? 'active' : ''}">純天球</button>
+      <button id="qb-dsolbl" class="${state.showDsoLabels ? 'active' : ''}">深空標註</button>
+      <button id="qb-mw" class="${state.showMilkyWay ? 'active' : ''}">銀河實景</button>
+      <button id="qb-dsoimg" class="${state.showDso ? 'active' : ''}">深空實景</button>
+      <span class="qb-sep">|</span>
+      <button id="btn-fullscreen">全螢幕</button>
       <button id="qb-pure">純淨</button>
     </div>
 
     <div class="control-panel" id="control-panel">
-      <div class="tab-bar">
-        <button class="tab-btn ${state.activeTab === 'time' ? 'active' : ''}" data-tab="time">時間地點</button>
-        <button class="tab-btn ${state.activeTab === 'terrain' ? 'active' : ''}" data-tab="terrain">地形投影</button>
-        <button class="tab-btn ${state.activeTab === 'sky' ? 'active' : ''}" data-tab="sky">星空座標</button>
-        <button class="tab-btn ${state.activeTab === 'photo' ? 'active' : ''}" data-tab="photo">攝影雲台</button>
-        <button class="tab-btn ${state.activeTab === 'weather' ? 'active' : ''}" data-tab="weather">氣象規劃</button>
+      <div class="panel-header" id="panel-drag-handle">
+        <span>觀星模擬控制面板 (Astrographer-sim)</span>
       </div>
+      <div class="panel-summary" id="panel-summary">當地 2026-07-15 22:30 | 天文黑夜 | 太陽 -39.3° | 月相 2%</div>
+      <div class="panel-body">
+        <div class="tab-bar">
+          <button class="tab-btn ${state.activeTab === 'time' ? 'active' : ''}" data-tab="time">時間與地點</button>
+          <button class="tab-btn ${state.activeTab === 'terrain' ? 'active' : ''}" data-tab="terrain">地形與投影</button>
+          <button class="tab-btn ${state.activeTab === 'sky' ? 'active' : ''}" data-tab="sky">星空與座標</button>
+          <button class="tab-btn ${state.activeTab === 'photo' ? 'active' : ''}" data-tab="photo">攝影與雲台</button>
+          <button class="tab-btn ${state.activeTab === 'weather' ? 'active' : ''}" data-tab="weather">氣象與雲層</button>
+          <button class="tab-btn ${state.activeTab === 'settings' ? 'active' : ''}" data-tab="settings">設定</button>
+        </div>
+        <div class="panel-content">
 
-      <!-- TAB 1: 時間地點 -->
+      <!-- TAB 1: 時間與地點 -->
       <div class="tab-pane ${state.activeTab === 'time' ? 'active' : ''}" data-pane="time">
-        <div class="section-title">日期與時間系統</div>
+        <div class="info-box" id="utc-line">UTC: 2026-07-15 14:30 (時區 UTC+8.0)</div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-now">現在時間</button>
+          <button class="chip-btn" id="btn-m1mo">-1月</button>
+          <button class="chip-btn" id="btn-p1mo">+1月</button>
+          <button class="chip-btn" id="btn-m1h">-1時</button>
+          <button class="chip-btn" id="btn-p1h">+1時</button>
+        </div>
         <div class="field">
-          <label>當地時間</label>
+          <label><span>當地日期時間</span></label>
           <input type="datetime-local" id="time-input" />
         </div>
-        <div class="btn-row">
-          <button class="chip-btn" data-speed="-60">-60x</button>
-          <button class="chip-btn active" data-speed="0">暫停</button>
-          <button class="chip-btn" data-speed="1">1x</button>
-          <button class="chip-btn" data-speed="60">60x</button>
-          <button class="chip-btn" data-speed="600">600x</button>
+        <div class="field">
+          <label><span>時間流速 (空白鍵暫停/恢復)</span></label>
+          <div class="btn-row">
+            <button class="chip-btn" data-speed="-600">-600x</button>
+            <button class="chip-btn" data-speed="-60">-60x</button>
+            <button class="chip-btn active" data-speed="0">暫停</button>
+            <button class="chip-btn" data-speed="1">1x</button>
+            <button class="chip-btn" data-speed="60">60x</button>
+            <button class="chip-btn" data-speed="600">600x</button>
+            <button class="chip-btn" data-speed="3600">3600x</button>
+          </div>
         </div>
         <div class="btn-row">
-          <input type="number" id="tz-input" step="0.5" min="-12" max="14" value="${state.location.tzOffsetHours}" style="width:90px;" title="時區 UTC±" />
-          <label class="check-row" style="margin:0;"><input type="checkbox" id="chk-autotz" ${state.autoTz ? 'checked' : ''} /> 自動對齊時區</label>
+          <input type="number" id="tz-input" step="0.5" min="-12" max="14" value="${state.location.tzOffsetHours}" style="width:90px;" title="時區 UTC+" />
+          <label class="check-row" style="margin:0;"><input type="checkbox" id="chk-autotz" ${state.autoTz ? 'checked' : ''} /> 自動對齊</label>
         </div>
 
-        <div class="section-title">觀測站點與海拔高度</div>
-        <div class="field">
-          <select id="loc-select">
-            ${PRESET_LOCATIONS.map((l) => `<option value="${l.id}" ${l.id === state.location.id ? 'selected' : ''}>${l.label}</option>`).join('')}
-          </select>
+        <div class="section-title">地點與高程設定</div>
+        <div class="btn-row">
+          <button class="chip-btn" data-preset="hehuanshan">合歡山</button>
+          <button class="chip-btn" data-preset="atacama">阿塔卡馬</button>
+          <button class="chip-btn" data-preset="tekapo">蒂卡波</button>
+          <button class="chip-btn" data-preset="pacific">太平洋 (海平面)</button>
         </div>
         <div class="btn-row">
-          <input type="number" id="lat-input" step="0.001" value="${state.location.latDeg.toFixed(4)}" style="flex:1;" title="緯度" />
-          <input type="number" id="lon-input" step="0.001" value="${state.location.lonDeg.toFixed(4)}" style="flex:1;" title="經度" />
+          <label style="font-size:11px;color:var(--muted);flex:1;">緯度 (度)<input type="number" id="lat-input" step="0.001" value="${state.location.latDeg.toFixed(4)}" style="width:100%;" /></label>
+          <label style="font-size:11px;color:var(--muted);flex:1;">經度 (度)<input type="number" id="lon-input" step="0.001" value="${state.location.lonDeg.toFixed(4)}" style="width:100%;" /></label>
+        </div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-apply-coords">套用經緯度</button>
         </div>
         <div class="field">
           <label><span>地表海拔 (m)</span></label>
@@ -338,62 +392,65 @@ async function bootstrap(): Promise<void> {
           <input type="range" id="eye-slider" min="1.7" max="300" step="0.5" value="${state.eyeHeightM}" />
         </div>
         <label class="check-row"><input type="checkbox" id="chk-clamp" ${state.clampAboveDem ? 'checked' : ''} /> 貼齊內插地表防穿模</label>
-        <div class="info-box" id="loc-info">載入 DEM 中...</div>
       </div>
 
-      <!-- TAB 2: 地形投影 -->
+      <!-- TAB 2: 地形與投影 -->
       <div class="tab-pane ${state.activeTab === 'terrain' ? 'active' : ''}" data-pane="terrain">
         <div class="section-title">投影模式與視場角</div>
-        <div class="btn-row">
-          <button class="chip-btn ${state.projMode === 0 ? 'active' : ''}" data-proj="0">魚眼</button>
-          <button class="chip-btn ${state.projMode === 1 ? 'active' : ''}" data-proj="1">透視</button>
-          <button class="chip-btn ${state.projMode === 2 ? 'active' : ''}" data-proj="2">自適應</button>
+        <div class="field">
+          <label>投影模式</label>
+          <select id="proj-select">
+            <option value="0" ${state.projMode === 0 ? 'selected' : ''}>球極平面投影 (Stellarium 魚眼)</option>
+            <option value="1" ${state.projMode === 1 ? 'selected' : ''}>針孔透視投影 (Perspective)</option>
+            <option value="2" ${state.projMode === 2 ? 'selected' : ''}>自適應投影 (廣角魚眼 / 放大透視)</option>
+          </select>
         </div>
         <div class="field">
-          <label><span>FOV 視場角</span><span id="fov-val">${state.fovDeg.toFixed(1)}°</span></label>
+          <label><span>視場角 FOV</span><span id="fov-val">${state.fovDeg.toFixed(1)}°</span></label>
           <input type="range" id="fov-slider" min="0.5" max="160" step="0.5" value="${state.fovDeg}" />
         </div>
 
-        <div class="section-title">地形渲染與物理修正</div>
-        <label class="check-row"><input type="checkbox" id="chk-puresky" ${state.pureSkyMode ? 'checked' : ''} /> 無地景模式（純天球）</label>
-        <label class="check-row"><input type="checkbox" id="chk-terrain" ${state.showTerrain ? 'checked' : ''} /> 顯示 3D DEM 地形</label>
+        <div class="section-title">地形網格與著色</div>
+        <label class="check-row"><input type="checkbox" id="chk-puresky" ${state.pureSkyMode ? 'checked' : ''} /> 無地景模式（純天球，隱藏地面並解除遮蔽）</label>
+        <label class="check-row"><input type="checkbox" id="chk-terrain" ${state.showTerrain ? 'checked' : ''} /> 顯示 3D 地形網格</label>
         <div class="field">
           <label>著色模式</label>
           <select id="shade-select">
-            <option value="4" ${state.terrainShadeMode === 4 ? 'selected' : ''}>程序化林相與岩石材質</option>
             <option value="0" ${state.terrainShadeMode === 0 ? 'selected' : ''}>光照 + 海拔分層</option>
             <option value="1" ${state.terrainShadeMode === 1 ? 'selected' : ''}>純海拔漸層</option>
             <option value="2" ${state.terrainShadeMode === 2 ? 'selected' : ''}>法向量除錯 (RGB)</option>
             <option value="3" ${state.terrainShadeMode === 3 ? 'selected' : ''}>純單色</option>
+            <option value="4" ${state.terrainShadeMode === 4 ? 'selected' : ''}>真實地表材質 (程序化備援)</option>
           </select>
         </div>
         <label class="check-row"><input type="checkbox" id="chk-wire" ${state.terrainWireframe ? 'checked' : ''} /> 線框模式</label>
         <label class="check-row"><input type="checkbox" id="chk-horizon" ${state.showHorizonLine ? 'checked' : ''} /> 360° 遮蔽地平線</label>
         <label class="check-row"><input type="checkbox" id="chk-contours" ${state.showContours ? 'checked' : ''} /> 200m 等高線</label>
-        <label class="check-row"><input type="checkbox" id="chk-fog" ${state.enableFog ? 'checked' : ''} /> 距離霧化</label>
+        <label class="check-row"><input type="checkbox" id="chk-fog" ${state.enableFog ? 'checked' : ''} /> 地形距離霧效</label>
         <label class="check-row"><input type="checkbox" id="chk-curv" ${state.enableCurvature ? 'checked' : ''} /> 地球曲率修正</label>
         <label class="check-row"><input type="checkbox" id="chk-refr" ${state.enableRefraction ? 'checked' : ''} /> 大氣折射修正</label>
-
-        <div class="section-title">全球 Terrarium DEM 與匯入</div>
         <div class="btn-row">
-          <input type="number" id="terr-rad" min="5" max="40" step="1" value="${state.terrariumRadiusKm}" style="flex:1;" title="裁切半徑 km" />
-          <select id="terr-zoom" style="flex:1;">
-            <option value="10" ${state.terrariumZoom === 10 ? 'selected' : ''}>Zoom 10 (廣域)</option>
-            <option value="11" ${state.terrariumZoom === 11 ? 'selected' : ''}>Zoom 11 (標準)</option>
-            <option value="12" ${state.terrariumZoom === 12 ? 'selected' : ''}>Zoom 12 (精細)</option>
+          <button class="chip-btn" disabled title="網頁版暫無法使用（瀏覽器 CORS 限制無法直連地表向量圖磚服務）">抓取地表材質與 3D 建物 (暫無法使用)</button>
+        </div>
+
+        <div class="section-title">DEM 清單與下載</div>
+        <div class="info-box" id="loc-info">載入 DEM 中...</div>
+        <div class="field">
+          <label>DEM 清單</label>
+          <select id="loc-select">
+            ${PRESET_LOCATIONS.map((l) => `<option value="${l.id}" ${l.id === state.location.id ? 'selected' : ''}>${l.demFile || l.label}</option>`).join('')}
+            <option value="custom" ${state.location.id === 'custom' ? 'selected' : ''}>自訂 / 合成地形</option>
           </select>
         </div>
         <div class="btn-row">
-          <button class="chip-btn" id="btn-fetch-terrarium">抓取 Terrarium</button>
-          <label class="chip-btn" style="text-align:center;cursor:pointer;">匯入 .bin<input type="file" id="dem-file-input" accept=".bin" style="display:none;" /></label>
-        </div>
-        <div class="btn-row">
+          <label class="chip-btn" style="text-align:center;cursor:pointer;">載入 .bin<input type="file" id="dem-file-input" accept=".bin" style="display:none;" /></label>
           <button class="chip-btn" id="btn-dem-center">移回 DEM 中心</button>
-          <button class="chip-btn" id="btn-demo-dem">模擬山脈地形</button>
+          <button class="chip-btn" id="btn-demo-dem">模擬地形</button>
+          <button class="chip-btn" id="btn-open-dem-win">下載全球 DEM...</button>
         </div>
       </div>
 
-      <!-- TAB 3: 星空座標 -->
+      <!-- TAB 3: 星空與座標 -->
       <div class="tab-pane ${state.activeTab === 'sky' ? 'active' : ''}" data-pane="sky">
         <div class="section-title">視角與光害設定</div>
         <div class="field">
@@ -413,10 +470,13 @@ async function bootstrap(): Promise<void> {
           <input type="range" id="nelm-slider" min="3.0" max="8.0" step="0.1" value="${state.nelmLimit}" />
         </div>
 
-        <div class="section-title">搜尋天體</div>
+        <div class="section-title">搜尋天體與衛星更新</div>
         <div class="field">
           <input type="text" id="target-search" placeholder="搜尋亮星 / 行星 / DSO / 衛星" />
           <div class="search-results" id="search-results" style="display:none;"></div>
+        </div>
+        <div class="btn-row">
+          <button class="chip-btn" disabled title="網頁版暫無法使用（瀏覽器 CORS 限制無法直連 CelesTrak，目前使用內建預載衛星軌道）">更新人造衛星軌道 (CelesTrak) (暫無法使用)</button>
         </div>
 
         <div class="section-title">天球圖層與標籤開關</div>
@@ -434,10 +494,9 @@ async function bootstrap(): Promise<void> {
         <label class="check-row"><input type="checkbox" id="chk-moon-orbit" ${state.showMoonOrbit ? 'checked' : ''} /> 月行軌跡弧線 (±12h)</label>
         <label class="check-row"><input type="checkbox" id="chk-hide-occ" ${state.hideOccludedStars ? 'checked' : ''} /> 隱藏山脈遮蔽標籤</label>
         <label class="check-row"><input type="checkbox" id="chk-twi" ${state.autoTwilight ? 'checked' : ''} /> 自動暮光變化</label>
-        <button class="chip-btn" id="btn-clear-cache">清除離線圖資快取 (IndexedDB)</button>
       </div>
 
-      <!-- TAB 4: 攝影雲台 -->
+      <!-- TAB 4: 攝影與雲台 -->
       <div class="tab-pane ${state.activeTab === 'photo' ? 'active' : ''}" data-pane="photo">
         <div class="section-title">雲台模式與目標追蹤</div>
         <div class="btn-row">
@@ -482,11 +541,15 @@ async function bootstrap(): Promise<void> {
           <label><span>星軌曝光時間</span><span id="trail-val">${state.trailExposureMin} 分</span></label>
           <input type="range" id="trail-slider" min="5" max="120" step="5" value="${state.trailExposureMin}" />
         </div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-open-planner-win">開啟「攝影構圖與夜間拍攝窗口規劃」視窗</button>
+        </div>
         <div class="info-box" id="photo-box">—</div>
 
         <div class="section-title">自訂疊圖 (Custom Plate)</div>
         <div class="btn-row">
-          <label class="chip-btn" style="text-align:center;cursor:pointer;">載入本機星野圖<input type="file" id="plate-file-input" accept="image/*" style="display:none;" /></label>
+          <button class="chip-btn" disabled title="網頁版暫無法使用（瀏覽器無法直接讀取本機磁碟路徑）">載入本地底片路徑 (暫無法使用)</button>
+          <label class="chip-btn" style="text-align:center;cursor:pointer;">選擇本機星野圖<input type="file" id="plate-file-input" accept="image/*" style="display:none;" /></label>
           <button class="chip-btn" id="btn-plate-center">套用畫面中心</button>
         </div>
         <label class="check-row"><input type="checkbox" id="chk-plate-show" /> 顯示自訂疊圖 <input type="checkbox" id="chk-plate-add" checked /> 疊亮</label>
@@ -501,27 +564,98 @@ async function bootstrap(): Promise<void> {
         </div>
       </div>
 
-      <!-- TAB 5: 氣象規劃 -->
+      <!-- TAB 5: 氣象與雲層 -->
       <div class="tab-pane ${state.activeTab === 'weather' ? 'active' : ''}" data-pane="weather">
-        <div class="section-title">3D 雲層與氣象評分 (Open-Meteo)</div>
-        <label class="check-row"><input type="checkbox" id="chk-clouds" ${state.showClouds ? 'checked' : ''} /> 模擬 3D 天空雲層</label>
+        <div class="section-title">3D 雲層與氣象資料 (Open-Meteo)</div>
+        <label class="check-row"><input type="checkbox" id="chk-clouds" ${state.showClouds ? 'checked' : ''} /> 顯示雲層遮罩</label>
         <label class="check-row"><input type="checkbox" id="chk-autoweather" ${state.autoWeatherClouds ? 'checked' : ''} /> 自動同步預報/歷史雲量</label>
         <div class="field">
           <label><span>手動雲量覆蓋</span><span id="cloud-val">${state.manualCloudPct.toFixed(0)}%</span></label>
           <input type="range" id="cloud-slider" min="0" max="100" step="1" value="${state.manualCloudPct}" />
         </div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-open-weather-win">開啟「氣象與觀星指數分析」視窗</button>
+        </div>
         <div class="info-box" id="weather-box">正在查詢即時預報...</div>
+      </div>
 
-        <div class="section-title">夜間拍攝窗口與 30 天規劃</div>
+      <!-- TAB 6: 設定 -->
+      <div class="tab-pane ${state.activeTab === 'settings' ? 'active' : ''}" data-pane="settings">
+        <div class="section-title">介面與快取管理</div>
+        <div class="field">
+          <label><span>UI 縮放比例</span><span id="uiscale-val">${state.uiScale.toFixed(2)}x</span></label>
+          <input type="range" id="uiscale-slider" min="0.8" max="1.4" step="0.05" value="${state.uiScale}" />
+        </div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-save-cfg">儲存設定</button>
+          <button class="chip-btn" id="btn-reset-cfg">重設為桌面版預設</button>
+        </div>
+        <div class="btn-row">
+          <button class="chip-btn" id="btn-clear-cache">清除離線圖資快取 (IndexedDB)</button>
+        </div>
+        <div class="info-box">Astrographer-sim 網頁版 (1:1 桌面邏輯與結構對齊 · star_core WASM + WebGL2)</div>
+      </div>
+      </div>
+      </div>
+    </div>
+
+    <!-- 獨立視窗 1: 選取天體資訊 -->
+    <div class="floating-win" id="win-selected" style="right:16px;top:64px;">
+      <div class="win-header"><span>選取天體資訊</span><button class="win-close" data-close="win-selected">✕</button></div>
+      <div class="win-body">
+        <div class="info-box" id="target-box">點擊畫面上的天體可查詢方位、仰角、山脈遮蔽與 12h / 30天可拍窗口。</div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button class="chip-btn" id="btn-win-goto">移動視線至此 (GoTo)</button>
+          <button class="chip-btn" id="btn-win-planner">開啟拍攝窗口規劃</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 獨立視窗 2: 下載全球真實 DEM -->
+    <div class="floating-win ${state.showDownloadWin ? 'open' : ''}" id="win-dem" style="left:410px;top:64px;">
+      <div class="win-header"><span>下載全球真實 DEM</span><button class="win-close" data-close="win-dem">✕</button></div>
+      <div class="win-body">
+        <div class="btn-row">
+          <input type="number" id="terr-rad" min="5" max="40" step="1" value="${state.terrariumRadiusKm}" style="flex:1;" title="裁切半徑 km" />
+          <select id="terr-zoom" style="flex:1;">
+            <option value="10" ${state.terrariumZoom === 10 ? 'selected' : ''}>Zoom 10 (廣域)</option>
+            <option value="11" ${state.terrariumZoom === 11 ? 'selected' : ''}>Zoom 11 (標準)</option>
+            <option value="12" ${state.terrariumZoom === 12 ? 'selected' : ''}>Zoom 12 (精細)</option>
+          </select>
+        </div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="chip-btn" id="btn-fetch-terrarium">下載此處 Terrarium DEM</button>
+        </div>
+        <div class="info-box" id="dem-dl-status" style="margin-top:6px;">使用 AWS S3 Terrarium 全球高程圖磚</div>
+      </div>
+    </div>
+
+    <!-- 獨立視窗 3: 氣象與觀星指數分析 -->
+    <div class="floating-win ${state.showWeatherWin ? 'open' : ''}" id="win-weather" style="left:410px;top:240px;">
+      <div class="win-header"><span>氣象與觀星指數分析</span><button class="win-close" data-close="win-weather">✕</button></div>
+      <div class="win-body">
+        <div class="info-box" id="weather-win-box">已同步 Open-Meteo 7 天預報與 3 年 ERA5 氣候統計。</div>
+        <div class="info-box" style="margin-top:6px;color:#ffd088;">NASA VIIRS 光害圖磚：網頁版暫無法使用（瀏覽器 CORS 限制），請手動調整 Bortle 等級。</div>
+      </div>
+    </div>
+
+    <!-- 獨立視窗 4: 攝影構圖與夜間拍攝窗口規劃 -->
+    <div class="floating-win ${state.showPlannerWin ? 'open' : ''}" id="win-planner" style="right:16px;bottom:56px;">
+      <div class="win-header"><span>攝影構圖與夜間拍攝窗口規劃</span><button class="win-close" data-close="win-planner">✕</button></div>
+      <div class="win-body">
         <div class="field">
           <label><span>最低有效仰角</span><span id="minalt-val">${state.plannerMinAltDeg}°</span></label>
           <input type="range" id="minalt-slider" min="0" max="30" step="1" value="${state.plannerMinAltDeg}" />
         </div>
-        <div class="btn-row">
+        <div class="tab-bar" style="margin-bottom:6px;">
+          <button class="tab-btn active" data-ptab="tonight">今晚窗口與高度曲線</button>
+          <button class="tab-btn" data-ptab="30days">未來 30 天最佳拍攝日掃描</button>
+        </div>
+        <div class="info-box" id="planner-win-box">請點選天體以檢視今晚窗口與 30 天掃描。</div>
+        <div class="btn-row" style="margin-top:6px;">
           <button class="chip-btn" id="btn-jump-best">跳轉最佳時刻並對準</button>
           <button class="chip-btn" id="btn-export-plan">匯出計畫 (.md)</button>
         </div>
-        <div class="info-box" id="target-box">點擊畫面上的天體可查詢方位、仰角、山脈遮蔽與 12h / 30天可拍窗口。</div>
       </div>
     </div>
   `;
@@ -610,11 +744,12 @@ async function bootstrap(): Promise<void> {
     demoMountain?: boolean,
     snapToGround = true,
   ): Promise<DemWorkerResponse> {
-    const sea = state.seaLevelMode || (!loc.demFile && !customGrid && !demoMountain && bytes.length === 0);
+    const sea = state.seaLevelMode;
+    const useDemo = demoMountain || (!sea && !loc.demFile && !customGrid && bytes.length === 0);
     const grid = new core.DemGrid();
     let ok = false;
     if (!sea) {
-      if (demoMountain) {
+      if (useDemo) {
         core.create_demo_mountain_dem(loc.latDeg, loc.lonDeg, state.elevM, grid);
         ok = true;
       } else if (customGrid) {
@@ -684,9 +819,10 @@ async function bootstrap(): Promise<void> {
 
   async function reloadCurrentDem(snapToGround = true): Promise<void> {
     const loc = state.location;
-    const sea = state.seaLevelMode || (!loc.demFile && !lastCustomBytes && !lastCustomGrid && !lastDemoMountain);
+    const sea = state.seaLevelMode;
+    const useDemo = lastDemoMountain || (!sea && !loc.demFile && !lastCustomBytes && !lastCustomGrid);
     locInfo.textContent = sea ? '正在建立海平面網格...' : '正在背景計算地形與遮蔽...';
-    const bytes = lastCustomBytes ?? (sea || lastCustomGrid || lastDemoMountain ? new Uint8Array(0) : await fetchStaticBytes(`./data/${loc.demFile}`));
+    const bytes = lastCustomBytes ?? (sea || lastCustomGrid || useDemo ? new Uint8Array(0) : await fetchStaticBytes(`./data/${loc.demFile}`));
     const reqId = ++demReqSeq;
 
     let workerResult: DemWorkerResponse;
@@ -719,7 +855,7 @@ async function bootstrap(): Promise<void> {
           baseUrl: document.baseURI,
           bytes,
           customGrid: lastCustomGrid,
-          demoMountain: lastDemoMountain,
+          demoMountain: useDemo,
           latDeg: loc.latDeg,
           lonDeg: loc.lonDeg,
           defaultElevM: state.elevM,
@@ -733,7 +869,7 @@ async function bootstrap(): Promise<void> {
         demWorker.postMessage(req);
       });
     } catch {
-      workerResult = await computeDemOnMainThread(loc, bytes, lastCustomGrid, lastDemoMountain, snapToGround);
+      workerResult = await computeDemOnMainThread(loc, bytes, lastCustomGrid, useDemo, snapToGround);
     }
 
     if (reqId !== demReqSeq) return;
@@ -751,7 +887,7 @@ async function bootstrap(): Promise<void> {
     renderer.uploadTerrainMesh(workerResult.mesh);
 
     const outOfRangeWarn =
-      !sea && !lastDemoMountain && !workerResult.insideDem
+      !sea && !useDemo && !workerResult.insideDem
         ? `<div style="margin-top:6px;color:#ffd088;">警告：觀測點超出已載入 DEM 範圍！</div>` +
           `<div class="btn-row" style="margin-top:4px;">` +
           `<button class="chip-btn" id="btn-inline-center">移回 DEM 中心</button>` +
@@ -811,6 +947,10 @@ async function bootstrap(): Promise<void> {
     topBar.style.display = pure ? 'none' : 'flex';
     panelEl.style.display = pure ? 'none' : '';
     quickBar.style.display = pure ? 'none' : 'flex';
+    document.querySelectorAll<HTMLElement>('.floating-win').forEach((w) => {
+      if (pure) w.style.display = 'none';
+      else w.style.display = '';
+    });
   };
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' || e.key.toLowerCase() === 'h') setPureMode(!state.hideAllUi);
@@ -820,12 +960,98 @@ async function bootstrap(): Promise<void> {
     if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();
     else void document.exitFullscreen?.();
   });
-  document.getElementById('qb-m1mo')!.addEventListener('click', () => { state.simUtcMs -= 30 * 86400 * 1000; syncTimeInput(); });
-  document.getElementById('qb-p1mo')!.addEventListener('click', () => { state.simUtcMs += 30 * 86400 * 1000; syncTimeInput(); });
+
+  const syncQuickBarUi = () => {
+    document.querySelectorAll<HTMLButtonElement>('[data-qspeed]').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.qspeed) - state.timeSpeed) < 0.1);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.speed) - state.timeSpeed) < 0.1);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-qmount]').forEach((b) => {
+      b.classList.toggle('mount-active', Number(b.dataset.qmount) === state.mountMode);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-mount]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.mount) === state.mountMode);
+    });
+    document.getElementById('qb-frame')?.classList.toggle('active', state.showCameraFrame);
+    document.getElementById('qb-evf')?.classList.toggle('evf-active', state.evfMode);
+    document.getElementById('qb-altaz')?.classList.toggle('active', state.showGrid);
+    document.getElementById('qb-eq')?.classList.toggle('active', state.showEqGrid);
+    document.getElementById('qb-azticks')?.classList.toggle('active', state.showAzTicks);
+    document.getElementById('qb-clouds')?.classList.toggle('active', state.showClouds);
+    document.getElementById('qb-puresky')?.classList.toggle('active', state.pureSkyMode);
+    document.getElementById('qb-dsolbl')?.classList.toggle('active', state.showDsoLabels);
+    document.getElementById('qb-mw')?.classList.toggle('active', state.showMilkyWay);
+    document.getElementById('qb-dsoimg')?.classList.toggle('active', state.showDso);
+  };
+
+  document.querySelectorAll<HTMLButtonElement>('[data-qspeed]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.timeSpeed = Number(b.dataset.qspeed ?? 0);
+      syncQuickBarUi();
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-qmount]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.mountMode = Number(b.dataset.qmount ?? 0);
+      if (state.mountMode !== 0) {
+        state.frameTrackTarget = true;
+        state.showCameraFrame = true;
+        (document.getElementById('chk-frame-track') as HTMLInputElement).checked = true;
+        (document.getElementById('chk-cam-frame') as HTMLInputElement).checked = true;
+      }
+      syncQuickBarUi();
+      persistConfig();
+    });
+  });
+  const bindQbToggle = (qbId: string, chkId: string, key: keyof AppState) => {
+    document.getElementById(qbId)?.addEventListener('click', () => {
+      (state[key] as boolean) = !(state[key] as boolean);
+      const chk = document.getElementById(chkId) as HTMLInputElement | null;
+      if (chk) chk.checked = Boolean(state[key]);
+      syncQuickBarUi();
+      persistConfig();
+    });
+  };
+  bindQbToggle('qb-frame', 'chk-cam-frame', 'showCameraFrame');
+  bindQbToggle('qb-altaz', 'chk-grid', 'showGrid');
+  bindQbToggle('qb-eq', 'chk-eqgrid', 'showEqGrid');
+  bindQbToggle('qb-azticks', 'chk-azticks', 'showAzTicks');
+  bindQbToggle('qb-clouds', 'chk-clouds', 'showClouds');
+  bindQbToggle('qb-puresky', 'chk-puresky', 'pureSkyMode');
+  bindQbToggle('qb-dsolbl', 'chk-dso-labels', 'showDsoLabels');
+  bindQbToggle('qb-mw', 'chk-mw', 'showMilkyWay');
+  bindQbToggle('qb-dsoimg', 'chk-dso', 'showDso');
+
+  document.getElementById('qb-evf')?.addEventListener('click', () => {
+    state.evfMode = !state.evfMode;
+    if (state.evfMode) {
+      state.savedFovDeg = state.fovDeg;
+      state.showCameraFrame = true;
+      (document.getElementById('chk-cam-frame') as HTMLInputElement).checked = true;
+      const camSetup = { sensor: SENSOR_PRESETS[state.sensorIdx], focal_length_mm: state.focalLengthMm, aperture_f_stop: state.apertureFStop, roll_deg: 0, portrait: state.cameraPortrait };
+      const fovRes = core.compute_camera_fov(camSetup);
+      state.fovDeg = Math.max(0.5, Math.min(180, fovRes.dfov_deg * 1.18));
+      if (state.mountMode !== 0 && state.frameTrackTarget) state.cameraFollowFrame = true;
+    } else {
+      state.fovDeg = state.savedFovDeg;
+      state.cameraFollowFrame = false;
+    }
+    (document.getElementById('fov-slider') as HTMLInputElement).value = String(state.fovDeg);
+    (document.getElementById('fov-val') as HTMLSpanElement).textContent = `${state.fovDeg.toFixed(1)}°`;
+    syncQuickBarUi();
+  });
+
+  document.getElementById('btn-m1mo')!.addEventListener('click', () => { state.simUtcMs -= 30 * 86400 * 1000; syncTimeInput(); });
+  document.getElementById('btn-p1mo')!.addEventListener('click', () => { state.simUtcMs += 30 * 86400 * 1000; syncTimeInput(); });
+  document.getElementById('btn-m1h')!.addEventListener('click', () => { state.simUtcMs -= 3600 * 1000; syncTimeInput(); });
+  document.getElementById('btn-p1h')!.addEventListener('click', () => { state.simUtcMs += 3600 * 1000; syncTimeInput(); });
+  document.getElementById('btn-now')!.addEventListener('click', () => { state.simUtcMs = Date.now(); syncTimeInput(); });
   document.getElementById('qb-m1h')!.addEventListener('click', () => { state.simUtcMs -= 3600 * 1000; syncTimeInput(); });
   document.getElementById('qb-p1h')!.addEventListener('click', () => { state.simUtcMs += 3600 * 1000; syncTimeInput(); });
   document.getElementById('qb-now')!.addEventListener('click', () => { state.simUtcMs = Date.now(); syncTimeInput(); });
-  document.querySelectorAll<HTMLButtonElement>('[data-az]').forEach((b) => b.addEventListener('click', () => { state.yawDeg = Number(b.dataset.az ?? 0); }));
+  syncQuickBarUi();
   toggleBtn.addEventListener('click', () => {
     const hidden = panelEl.classList.toggle('hidden');
     toggleBtn.textContent = hidden ? '顯示面板' : '隱藏面板';
@@ -841,25 +1067,31 @@ async function bootstrap(): Promise<void> {
   });
 
   // Tab 1 controls
+  const selectPresetLocation = (locId: string) => {
+    const found = PRESET_LOCATIONS.find((l) => l.id === locId);
+    if (!found) return;
+    state.location = { ...found };
+    state.elevM = found.defaultElevM;
+    state.bortleClass = found.bortle;
+    state.nelmLimit = bortleToNelm(found.bortle);
+    state.seaLevelMode = found.id === 'pacific';
+    lastCustomBytes = undefined;
+    lastCustomGrid = undefined;
+    lastDemoMountain = false;
+    (document.getElementById('loc-select') as HTMLSelectElement).value = found.id;
+    latInput.value = found.latDeg.toFixed(4);
+    lonInput.value = found.lonDeg.toFixed(4);
+    elevInput.value = found.defaultElevM.toFixed(1);
+    tzInput.value = String(found.tzOffsetHours);
+    syncTimeInput();
+    persistConfig();
+    void reloadCurrentDem();
+  };
   (document.getElementById('loc-select') as HTMLSelectElement).addEventListener('change', (e) => {
-    const found = PRESET_LOCATIONS.find((l) => l.id === (e.target as HTMLSelectElement).value);
-    if (found) {
-      state.location = { ...found };
-      state.elevM = found.defaultElevM;
-      state.bortleClass = found.bortle;
-      state.nelmLimit = bortleToNelm(found.bortle);
-      state.seaLevelMode = found.id === 'pacific';
-      lastCustomBytes = undefined;
-      lastCustomGrid = undefined;
-      lastDemoMountain = false;
-      latInput.value = found.latDeg.toFixed(4);
-      lonInput.value = found.lonDeg.toFixed(4);
-      elevInput.value = found.defaultElevM.toFixed(1);
-      tzInput.value = String(found.tzOffsetHours);
-      syncTimeInput();
-      persistConfig();
-      void reloadCurrentDem();
-    }
+    selectPresetLocation((e.target as HTMLSelectElement).value);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => selectPresetLocation(btn.dataset.preset ?? 'hehuanshan'));
   });
   const applyCoords = () => {
     const lat = Number(latInput.value);
@@ -867,14 +1099,16 @@ async function bootstrap(): Promise<void> {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     state.location.latDeg = Math.max(-85, Math.min(85, lat));
     state.location.lonDeg = Math.max(-180, Math.min(180, lon));
+    state.seaLevelMode = false;
     if (state.autoTz) {
       state.location.tzOffsetHours = Math.round(state.location.lonDeg / 15);
       tzInput.value = String(state.location.tzOffsetHours);
       syncTimeInput();
     }
     persistConfig();
-    void reloadCurrentDem();
+    void reloadCurrentDem(true);
   };
+  document.getElementById('btn-apply-coords')!.addEventListener('click', applyCoords);
   latInput.addEventListener('change', applyCoords);
   lonInput.addEventListener('change', applyCoords);
   elevInput.addEventListener('change', () => {
@@ -934,13 +1168,9 @@ async function bootstrap(): Promise<void> {
     fovVal.textContent = `${state.fovDeg.toFixed(1)}°`;
   });
   fovSlider.addEventListener('change', persistConfig);
-  document.querySelectorAll<HTMLButtonElement>('[data-proj]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.projMode = Number(btn.dataset.proj ?? 2);
-      document.querySelectorAll('[data-proj]').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      persistConfig();
-    });
+  (document.getElementById('proj-select') as HTMLSelectElement).addEventListener('change', (e) => {
+    state.projMode = Number((e.target as HTMLSelectElement).value);
+    persistConfig();
   });
   (document.getElementById('shade-select') as HTMLSelectElement).addEventListener('change', (e) => {
     state.terrainShadeMode = Number((e.target as HTMLSelectElement).value);
@@ -1210,6 +1440,88 @@ async function bootstrap(): Promise<void> {
     URL.revokeObjectURL(a.href);
   });
 
+  // Standalone floating windows (open / close / drag) & Tab 6 settings
+  const openWin = (id: string, open = true) => {
+    document.getElementById(id)?.classList.toggle('open', open);
+  };
+  document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.close;
+      if (id) openWin(id, false);
+      if (id === 'win-dem') state.showDownloadWin = false;
+      if (id === 'win-weather') state.showWeatherWin = false;
+      if (id === 'win-planner') state.showPlannerWin = false;
+    });
+  });
+  document.querySelectorAll<HTMLElement>('.win-header, #panel-drag-handle').forEach((hdr) => {
+    let draggingWin = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    hdr.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('.win-close')) return;
+      const win = hdr.parentElement as HTMLElement;
+      draggingWin = true;
+      const rect = win.getBoundingClientRect();
+      win.style.left = `${rect.left}px`;
+      win.style.top = `${rect.top}px`;
+      win.style.right = 'auto';
+      win.style.bottom = 'auto';
+      sx = e.clientX; sy = e.clientY; ox = rect.left; oy = rect.top;
+      hdr.setPointerCapture(e.pointerId);
+    });
+    hdr.addEventListener('pointermove', (e) => {
+      if (!draggingWin) return;
+      const win = hdr.parentElement as HTMLElement;
+      win.style.left = `${Math.max(0, Math.min(window.innerWidth - 80, ox + e.clientX - sx))}px`;
+      win.style.top = `${Math.max(0, Math.min(window.innerHeight - 40, oy + e.clientY - sy))}px`;
+    });
+    hdr.addEventListener('pointerup', () => { draggingWin = false; });
+  });
+
+  document.getElementById('btn-open-dem-win')?.addEventListener('click', () => {
+    state.showDownloadWin = !state.showDownloadWin;
+    openWin('win-dem', state.showDownloadWin);
+  });
+  document.getElementById('btn-open-weather-win')?.addEventListener('click', () => {
+    state.showWeatherWin = !state.showWeatherWin;
+    openWin('win-weather', state.showWeatherWin);
+  });
+  document.getElementById('btn-open-planner-win')?.addEventListener('click', () => {
+    state.showPlannerWin = !state.showPlannerWin;
+    openWin('win-planner', state.showPlannerWin);
+  });
+  document.getElementById('btn-win-goto')?.addEventListener('click', () => {
+    document.getElementById('btn-aim-target')?.click();
+  });
+  document.getElementById('btn-win-planner')?.addEventListener('click', () => {
+    state.showPlannerWin = true;
+    openWin('win-planner', true);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-ptab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.plannerSubTab = (btn.dataset.ptab as 'tonight' | '30days') ?? 'tonight';
+      document.querySelectorAll('[data-ptab]').forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  const uiScaleSlider = document.getElementById('uiscale-slider') as HTMLInputElement | null;
+  const uiScaleVal = document.getElementById('uiscale-val') as HTMLSpanElement | null;
+  const applyUiScale = (s: number) => {
+    state.uiScale = s;
+    panelEl.style.transformOrigin = 'top left';
+    panelEl.style.transform = `scale(${s})`;
+    if (uiScaleVal) uiScaleVal.textContent = `${s.toFixed(2)}x`;
+  };
+  applyUiScale(state.uiScale);
+  uiScaleSlider?.addEventListener('input', () => applyUiScale(Number(uiScaleSlider.value)));
+  uiScaleSlider?.addEventListener('change', persistConfig);
+  document.getElementById('btn-save-cfg')?.addEventListener('click', () => {
+    persistConfig();
+    statusPill.textContent = '已儲存使用者設定。';
+  });
+  document.getElementById('btn-reset-cfg')?.addEventListener('click', () => {
+    localStorage.removeItem(CFG_STORAGE_KEY);
+    window.location.reload();
+  });
+
   // Search box
   const searchInput = document.getElementById('target-search') as HTMLInputElement;
   const searchResults = document.getElementById('search-results') as HTMLDivElement;
@@ -1347,6 +1659,7 @@ async function bootstrap(): Promise<void> {
       for (const s of hygData.namedStars) testCandidate(s.raHours, s.decDeg, { label: s.name, subtitle: `恆星 · mag ${s.mag.toFixed(2)}`, raHours: s.raHours, decDeg: s.decDeg, mag: s.mag });
       if (state.showDso && dsoData) for (const d of dsoData.entries) testCandidate(d.raHours, d.decDeg, { label: d.name !== d.id ? `${d.id} (${d.name})` : d.id, subtitle: `${d.type} · mag ${d.mag.toFixed(1)} · ${d.sizeArcmin.toFixed(0)}'`, raHours: d.raHours, decDeg: d.decDeg, mag: d.mag });
       state.selectedTarget = bestTarget;
+      openWin('win-selected', bestTarget !== null);
     }
     persistConfig();
   });
@@ -1628,6 +1941,39 @@ async function bootstrap(): Promise<void> {
     }
     for (let i = lblIdx; i < MAX_SKY_LABELS; i++) skyLabelEls[i].style.display = 'none';
 
+    const camSetup = { sensor: SENSOR_PRESETS[state.sensorIdx], focal_length_mm: state.focalLengthMm, aperture_f_stop: state.apertureFStop, roll_deg: 0, portrait: state.cameraPortrait };
+    const fovRes = core.compute_camera_fov(camSetup);
+    const centerEq = state.selectedTarget
+      ? { ra_hours: state.selectedTarget.raHours, dec_deg: state.selectedTarget.decDeg }
+      : core.horizontal_to_equatorial({ azimuth_deg: state.yawDeg, altitude_deg: state.pitchDeg }, obs, utc);
+    const ha = core.compute_hour_angle_hours(centerEq, obs, utc);
+    const paQ = core.compute_parallactic_angle_deg(centerEq, obs, utc);
+
+    if (state.showCameraFrame) {
+      const halfFovRad = (state.fovDeg * Math.PI) / 360;
+      const halfCamVRad = (fovRes.vfov_deg * Math.PI) / 360;
+      const halfCamHRad = (fovRes.hfov_deg * Math.PI) / 360;
+      const frameH = activeProj === 0 ? (Math.tan(halfCamVRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight : (Math.tan(halfCamVRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
+      const frameW = activeProj === 0 ? (Math.tan(halfCamHRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight : (Math.tan(halfCamHRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
+      const rollDeg = state.mountMode === 2 ? paQ + state.eqPaDeg : state.cameraRollDeg;
+      let frameX = window.innerWidth * 0.5, frameY = window.innerHeight * 0.5;
+      if (state.frameTrackTarget && selectedAzAlt) {
+        const p = projectAzAlt(selectedAzAlt.azDeg, selectedAzAlt.altDeg, view, proj, activeProj, stereoScale, aspect);
+        if (p) { frameX = p.x; frameY = p.y; }
+      }
+      camFrameEl.style.display = 'block';
+      camFrameEl.style.left = `${frameX}px`;
+      camFrameEl.style.top = `${frameY}px`;
+      camFrameEl.style.width = `${Math.max(12, frameW)}px`;
+      camFrameEl.style.height = `${Math.max(8, frameH)}px`;
+      camFrameEl.style.transform = `translate(-50%, -50%) rotate(${rollDeg.toFixed(1)}deg)`;
+      thirdsEl.style.display = state.showThirdsGrid ? 'block' : 'none';
+      const mountLbl = state.mountMode === 2 ? `赤道儀 PA ${state.eqPaDeg.toFixed(0)}°` : state.mountMode === 1 ? `經緯儀 q ${paQ.toFixed(1)}°` : '固定腳架';
+      camFrameLabel.textContent = `${SENSOR_PRESETS[state.sensorIdx].name} ${state.focalLengthMm}mm f/${state.apertureFStop.toFixed(1)} · ${mountLbl}`;
+    } else {
+      camFrameEl.style.display = 'none';
+    }
+
     if (now - lastHudUpdate > 200) {
       lastHudUpdate = now;
       if (state.timeSpeed !== 0) syncTimeInput();
@@ -1635,6 +1981,20 @@ async function bootstrap(): Promise<void> {
       statusPill.innerHTML =
         `<strong>${state.location.label}</strong> · ${formatLocalDisplay(state.simUtcMs, state.location.tzOffsetHours)}<br>` +
         `視角 Az ${state.yawDeg.toFixed(1)}° / Alt ${state.pitchDeg.toFixed(1)}° · 太陽 ${sunHz.altitude_deg.toFixed(1)}° · 月相 ${(moon.illumination * 100).toFixed(0)}% · 星表 ${hygData?.count.toLocaleString() ?? 0} 顆`;
+
+      const panelSummary = document.getElementById('panel-summary');
+      if (panelSummary) {
+        const twLbl = sunHz.altitude_deg >= 0 ? '日間' : sunHz.altitude_deg >= -6 ? '民用曙暮光' : sunHz.altitude_deg >= -12 ? '航海曙暮光' : sunHz.altitude_deg >= -18 ? '天文曙暮光' : '天文黑夜';
+        panelSummary.innerHTML =
+          `當地 ${formatLocalDisplay(state.simUtcMs, state.location.tzOffsetHours).slice(0, 16)} | ${twLbl} | 太陽 ${sunHz.altitude_deg >= 0 ? '+' : ''}${sunHz.altitude_deg.toFixed(1)}° | 月相 ${(moon.illumination * 100).toFixed(0)}%<br>` +
+          `視線 Az ${state.yawDeg.toFixed(1)}° Alt ${state.pitchDeg >= 0 ? '+' : ''}${state.pitchDeg.toFixed(1)}° | RA ${centerEq.ra_hours.toFixed(2)}h Dec ${centerEq.dec_deg >= 0 ? '+' : ''}${centerEq.dec_deg.toFixed(1)}°`;
+      }
+      const utcLine = document.getElementById('utc-line');
+      if (utcLine) {
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const sign = state.location.tzOffsetHours >= 0 ? `+${state.location.tzOffsetHours.toFixed(1)}` : state.location.tzOffsetHours.toFixed(1);
+        utcLine.textContent = `UTC: ${utc.year}-${pad(utc.month)}-${pad(utc.day)} ${pad(utc.hour)}:${pad(utc.minute)} (時區 UTC${sign})`;
+      }
 
       const modeLabel = weatherMode === core.WeatherSourceMode.ShortTermForecast ? '短期預報' : weatherMode === core.WeatherSourceMode.LongTermClimatology ? '多年歷史氣候' : '手動/預設';
       const climateBars =
@@ -1647,11 +2007,14 @@ async function bootstrap(): Promise<void> {
               })
               .join('')}</div>`
           : '';
-      weatherBox.innerHTML =
+      const weatherHtml =
         `來源：<strong>${modeLabel}</strong> · 總雲量 ${activeWf.cloud_cover_pct.toFixed(0)}%（低 ${activeWf.cloud_low_pct.toFixed(0)}% / 中 ${activeWf.cloud_mid_pct.toFixed(0)}% / 高 ${activeWf.cloud_high_pct.toFixed(0)}%）<br>` +
         `綜合觀星評分：<strong>${sgEval.overall_score_100.toFixed(0)} / 100</strong>` +
         (sgEval.fog_dew_risk ? ` · <span class="badge-warn">起霧/結露風險</span>` : '') +
         climateBars;
+      weatherBox.innerHTML = weatherHtml;
+      const weatherWinBox = document.getElementById('weather-win-box');
+      if (weatherWinBox) weatherWinBox.innerHTML = weatherHtml;
       weatherBox.querySelectorAll<HTMLSpanElement>('[data-clim-month]').forEach((el) => {
         el.addEventListener('click', () => {
           const m = Number(el.dataset.climMonth ?? 1);
@@ -1662,48 +2025,17 @@ async function bootstrap(): Promise<void> {
         });
       });
 
-      const camSetup = { sensor: SENSOR_PRESETS[state.sensorIdx], focal_length_mm: state.focalLengthMm, aperture_f_stop: state.apertureFStop, roll_deg: 0, portrait: state.cameraPortrait };
-      const fovRes = core.compute_camera_fov(camSetup);
       const expRes = core.compute_exposure_recommendation(camSetup, state.selectedTarget?.decDeg ?? 0);
-      const centerEq = state.selectedTarget
-        ? { ra_hours: state.selectedTarget.raHours, dec_deg: state.selectedTarget.decDeg }
-        : core.horizontal_to_equatorial({ azimuth_deg: state.yawDeg, altitude_deg: state.pitchDeg }, obs, utc);
-      const ha = core.compute_hour_angle_hours(centerEq, obs, utc);
-      const paQ = core.compute_parallactic_angle_deg(centerEq, obs, utc);
       photoBox.innerHTML =
         `視場：${fovRes.hfov_deg.toFixed(1)}° × ${fovRes.vfov_deg.toFixed(1)}°（${fovRes.pixel_scale_arcsec_px.toFixed(1)}"/px）<br>` +
         `NPF 安全快門：<strong>${expRes.npf_pinpoint_sec.toFixed(1)}s</strong>（500法則 ${expRes.rule500_sec.toFixed(1)}s）<br>` +
         `時角 HA ${ha >= 0 ? '+' : ''}${ha.toFixed(2)}h · 視差傾角 q ${paQ.toFixed(1)}°`;
 
-      if (state.showCameraFrame) {
-        const halfFovRad = (state.fovDeg * Math.PI) / 360;
-        const halfCamVRad = (fovRes.vfov_deg * Math.PI) / 360;
-        const halfCamHRad = (fovRes.hfov_deg * Math.PI) / 360;
-        const frameH = activeProj === 0 ? (Math.tan(halfCamVRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight : (Math.tan(halfCamVRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
-        const frameW = activeProj === 0 ? (Math.tan(halfCamHRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight : (Math.tan(halfCamHRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
-        const rollDeg = state.mountMode === 2 ? paQ + state.eqPaDeg : state.cameraRollDeg;
-        let frameX = window.innerWidth * 0.5, frameY = window.innerHeight * 0.5;
-        if (state.frameTrackTarget && selectedAzAlt) {
-          const p = projectAzAlt(selectedAzAlt.azDeg, selectedAzAlt.altDeg, view, proj, activeProj, stereoScale, aspect);
-          if (p) { frameX = p.x; frameY = p.y; }
-        }
-        camFrameEl.style.display = 'block';
-        camFrameEl.style.left = `${frameX}px`;
-        camFrameEl.style.top = `${frameY}px`;
-        camFrameEl.style.width = `${Math.max(12, frameW)}px`;
-        camFrameEl.style.height = `${Math.max(8, frameH)}px`;
-        camFrameEl.style.transform = `translate(-50%, -50%) rotate(${rollDeg.toFixed(1)}deg)`;
-        thirdsEl.style.display = state.showThirdsGrid ? 'block' : 'none';
-        const mountLbl = state.mountMode === 2 ? `赤道儀 PA ${state.eqPaDeg.toFixed(0)}°` : state.mountMode === 1 ? `經緯儀 q ${paQ.toFixed(1)}°` : '固定腳架';
-        camFrameLabel.textContent = `${SENSOR_PRESETS[state.sensorIdx].name} ${state.focalLengthMm}mm f/${state.apertureFStop.toFixed(1)} · ${mountLbl}`;
-      } else {
-        camFrameEl.style.display = 'none';
-      }
-
       if (state.selectedTarget && selectedAzAlt) {
         const horAlt = state.pureSkyMode || !horizonProfile ? -90 : core.query_horizon_altitude(horizonProfile, selectedAzAlt.azDeg);
         const occluded = !state.pureSkyMode && selectedAzAlt.altDeg < horAlt;
         let windowInfo = '';
+        let plannerTabHtml = '';
         if (horizonProfile) {
           const win = core.scan_nightly_window({ ra_hours: state.selectedTarget.raHours, dec_deg: state.selectedTarget.decDeg }, obs, horizonProfile, state.pureSkyMode || state.seaLevelMode, utc, 12, state.plannerMinAltDeg);
           lastBestUtc = win.best_utc;
@@ -1717,12 +2049,18 @@ async function bootstrap(): Promise<void> {
             `<div style="margin-top:3px;height:18px;display:flex;align-items:flex-end;">${bars12}</div>` +
             `30天最佳：<strong>${bestDay ? `${bestDay.night_start_utc.month}/${bestDay.night_start_utc.day} (${bestDay.score_100.toFixed(0)}分)` : '—'}</strong>` +
             `<div style="margin-top:3px;height:16px;display:flex;align-items:flex-end;">${bars30}</div>`;
+          plannerTabHtml =
+            state.plannerSubTab === 'tonight'
+              ? `<strong>${state.selectedTarget.label}</strong> 今晚 12h 可拍：<strong>${win.total_shootable_minutes} 分</strong>（無月黑夜 ${win.total_ideal_minutes} 分 · 最高仰角 ${win.best_alt_deg.toFixed(1)}°）<div style="margin-top:6px;height:28px;display:flex;align-items:flex-end;">${bars12}</div>`
+              : `<strong>${state.selectedTarget.label}</strong> 未來 30 天最佳：<strong>${bestDay ? `${bestDay.night_start_utc.month}/${bestDay.night_start_utc.day} (${bestDay.score_100.toFixed(0)}分)` : '—'}</strong><div style="margin-top:6px;height:24px;display:flex;align-items:flex-end;">${bars30}</div>`;
         }
         targetBox.innerHTML =
           `<strong>${state.selectedTarget.label}</strong> · ${state.selectedTarget.subtitle}<br>` +
           `Az ${selectedAzAlt.azDeg.toFixed(2)}° / Alt ${selectedAzAlt.altDeg.toFixed(2)}°` +
           (state.pureSkyMode ? ` · <span class="badge-ok">純天球無遮蔽</span>` : ` · 遮蔽 ${horAlt.toFixed(1)}° → ` + (occluded ? `<span class="badge-warn">已被地形遮蔽</span>` : `<span class="badge-ok">可見 (+${(selectedAzAlt.altDeg - horAlt).toFixed(1)}°)</span>`)) +
           windowInfo;
+        const plannerWinBox = document.getElementById('planner-win-box');
+        if (plannerWinBox && plannerTabHtml) plannerWinBox.innerHTML = plannerTabHtml;
       }
     }
 

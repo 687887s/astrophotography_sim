@@ -562,7 +562,7 @@ void main() {
         float denom = max(0.20, 1.0 - u.z);
         float sx = (u.x / denom) * uStereoScale / uAspect;
         float sy = (u.y / denom) * uStereoScale;
-        float sz = clamp(log2(max(1.0, d)) / 15.5, 0.005, 0.990);
+        float sz = clamp(log2(max(1.0, d)) / 15.5, 0.005, 0.990) * 2.0 - 1.0;
         gl_Position = vec4(sx, sy, sz, 1.0);
     } else {
         vClipZ = 1.0;
