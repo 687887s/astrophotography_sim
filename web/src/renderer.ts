@@ -10,6 +10,7 @@ import {
   SKY_SCATTER_FRAG,
   STAR_FRAG,
   STAR_VERT,
+  TERRAIN_CUBEMAP_BLIT_FRAG,
   TERRAIN_FRAG,
   TERRAIN_VERT,
 } from './shaders';
@@ -93,6 +94,13 @@ export class WebGLSkyRenderer {
   private readonly eqLineProg: WebGLProgram;
   private readonly basicProg: WebGLProgram;
   private readonly terrainProg: WebGLProgram;
+  private readonly terrainBlitProg: WebGLProgram;
+
+  private readonly terrainCubeFbo: WebGLFramebuffer;
+  private readonly terrainCubeTex: WebGLTexture;
+  private readonly terrainCubeViews: Float32Array[];
+  private readonly terrainCubeProj: Float32Array;
+  private static readonly kCubeSize = 1024;
 
   private readonly quadVao: WebGLVertexArrayObject;
   private readonly starVao: WebGLVertexArrayObject;
@@ -144,6 +152,48 @@ export class WebGLSkyRenderer {
     this.eqLineProg = createProgram(gl, EQ_LINE_VERT, EQ_LINE_FRAG);
     this.basicProg = createProgram(gl, BASIC_VERT, BASIC_FRAG);
     this.terrainProg = createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG);
+    this.terrainBlitProg = createProgram(gl, QUAD_VERT, TERRAIN_CUBEMAP_BLIT_FRAG);
+
+    // Cubemap FBO for artifact-free Stereographic terrain reprojection
+    const C = WebGLSkyRenderer.kCubeSize;
+    this.terrainCubeTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.terrainCubeTex);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    for (let f = 0; f < 6; f++) {
+      gl.texImage2D(
+        gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+        0,
+        gl.RGBA8,
+        C,
+        C,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null,
+      );
+    }
+    const depthRb = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, C, C);
+
+    this.terrainCubeFbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.terrainCubeFbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const origin = { x: 0, y: 0, z: 0 };
+    this.terrainCubeViews = [
+      makeLookAt(origin, { x: 1, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }),  // +X
+      makeLookAt(origin, { x: -1, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), // -X
+      makeLookAt(origin, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }),   // +Y
+      makeLookAt(origin, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: -1 }), // -Y
+      makeLookAt(origin, { x: 0, y: 0, z: 1 }, { x: 0, y: -1, z: 0 }),  // +Z
+      makeLookAt(origin, { x: 0, y: 0, z: -1 }, { x: 0, y: -1, z: 0 }), // -Z
+    ];
+    this.terrainCubeProj = makePerspective(90, 1, 5.0, 200000.0);
 
     // Fullscreen quad
     this.quadVao = gl.createVertexArray()!;
@@ -503,17 +553,9 @@ export class WebGLSkyRenderer {
       gl.drawArrays(gl.LINES, 0, this.gridVertexCount);
     }
 
-    // 5. 3D DEM Terrain Pass (depth test enabled)
+    // 5. 3D DEM Terrain Pass (Perspective: direct; Stereographic: Cubemap -> Blit)
     if (p.showTerrain && this.terrainIndexCount > 0) {
-      gl.disable(gl.BLEND);
-      gl.enable(gl.DEPTH_TEST);
-      gl.depthFunc(gl.LESS);
       gl.useProgram(this.terrainProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uView'), false, view);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uProj'), false, proj);
-      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uProjMode'), activeProj);
-      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uStereoScale'), stereoScale);
-      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uAspect'), aspect);
       gl.uniform4f(
         gl.getUniformLocation(this.terrainProg, 'uSkyColorMinElev'),
         baseSkyR,
@@ -528,8 +570,61 @@ export class WebGLSkyRenderer {
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uShowContours'), p.showContours ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uEnableFog'), p.enableFog ? 1 : 0);
       gl.bindVertexArray(this.terrainVao);
-      gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
-      gl.disable(gl.DEPTH_TEST);
+
+      if (activeProj === 1) {
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uView'), false, view);
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uProj'), false, proj);
+        gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uProjMode'), 1);
+        gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uStereoScale'), stereoScale);
+        gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uAspect'), aspect);
+        gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
+        gl.disable(gl.DEPTH_TEST);
+      } else {
+        const C = WebGLSkyRenderer.kCubeSize;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.terrainCubeFbo);
+        gl.viewport(0, 0, C, C);
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uProj'), false, this.terrainCubeProj);
+        gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uProjMode'), 1);
+        gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uStereoScale'), 1.0);
+        gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uAspect'), 1.0);
+
+        const viewLoc = gl.getUniformLocation(this.terrainProg, 'uView');
+        for (let f = 0; f < 6; f++) {
+          gl.framebufferTexture2D(
+            gl.FRAMEBUFFER,
+            gl.COLOR_ATTACHMENT0,
+            gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+            this.terrainCubeTex,
+            0,
+          );
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.uniformMatrix4fv(viewLoc, false, this.terrainCubeViews[f]);
+          gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
+        }
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.width, this.height);
+        gl.disable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+        gl.useProgram(this.terrainBlitProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.terrainCubeTex);
+        gl.uniform1i(gl.getUniformLocation(this.terrainBlitProg, 'uTerrainCube'), 0);
+        gl.uniformMatrix3fv(gl.getUniformLocation(this.terrainBlitProg, 'uInvRot'), false, invRot);
+        gl.uniform1f(gl.getUniformLocation(this.terrainBlitProg, 'uStereoScale'), stereoScale);
+        gl.uniform1f(gl.getUniformLocation(this.terrainBlitProg, 'uAspect'), aspect);
+        gl.bindVertexArray(this.quadVao);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
     }
 
     // 6. Horizon Line & Selected Star Crosshair (drawn after terrain so silhouette/target is crisp)

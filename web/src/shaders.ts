@@ -299,8 +299,8 @@ void main() {
     if (uProjMode == 0) {
         float d = max(0.001, length(pv.xyz));
         vec3 u = pv.xyz / d;
-        vClipZ = 0.95 - u.z;
-        float denom = max(0.05, 1.0 - u.z);
+        vClipZ = 0.45 - u.z;
+        float denom = max(0.25, 1.0 - min(u.z, 0.75));
         float sx = (u.x / denom) * uStereoScale / uAspect;
         float sy = (u.y / denom) * uStereoScale;
         float sz = clamp(log2(max(1.0, d)) / 17.0, 0.005, 0.994);
@@ -347,8 +347,8 @@ void main() {
     if (uProjMode == 0) {
         float d = max(0.001, length(pv.xyz));
         vec3 u = pv.xyz / d;
-        vClipZ = 0.95 - u.z;
-        float denom = max(0.05, 1.0 - u.z);
+        vClipZ = 0.45 - u.z;
+        float denom = max(0.25, 1.0 - min(u.z, 0.75));
         float sx = (u.x / denom) * uStereoScale / uAspect;
         float sy = (u.y / denom) * uStereoScale;
         gl_Position = vec4(sx, sy, 0.994, 1.0);
@@ -508,6 +508,30 @@ void main() {
     if (out_alpha < 0.005) discard;
     vec3 out_col = (lm_col * lm_alpha + hi_col * hi_alpha * (1.0 - lm_alpha)) / max(lm_alpha + hi_alpha * (1.0 - lm_alpha), 0.001);
     FragColor = vec4(out_col, out_alpha);
+}
+`;
+
+export const TERRAIN_CUBEMAP_BLIT_FRAG = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 FragColor;
+
+uniform samplerCube uTerrainCube;
+uniform mat3 uInvRot;
+uniform float uStereoScale;
+uniform float uAspect;
+
+void main() {
+    float px = (vNdc.x * uAspect) / uStereoScale;
+    float py = vNdc.y / uStereoScale;
+    float r2 = px * px + py * py;
+    float inv = 1.0 / (1.0 + r2);
+    vec3 u_cam = vec3(2.0 * px * inv, 2.0 * py * inv, -(1.0 - r2) * inv);
+    vec3 d_world = normalize(uInvRot * u_cam);
+
+    vec4 col = texture(uTerrainCube, d_world);
+    if (col.a < 0.01) discard;
+    FragColor = col;
 }
 `;
 
