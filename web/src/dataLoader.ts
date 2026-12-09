@@ -43,6 +43,16 @@ export const PRESET_LOCATIONS: PresetLocation[] = [
     tzOffsetHours: 12,
     bortle: 1,
   },
+  {
+    id: 'pacific',
+    label: '太平洋海平面 (無地形遮蔽)',
+    demFile: '',
+    latDeg: 20.0,
+    lonDeg: 140.0,
+    defaultElevM: 0,
+    tzOffsetHours: 9,
+    bortle: 1,
+  },
 ];
 
 export interface NamedStarEntry {

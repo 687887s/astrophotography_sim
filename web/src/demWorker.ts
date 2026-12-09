@@ -7,6 +7,8 @@ export interface DemWorkerRequest {
   latDeg: number;
   lonDeg: number;
   defaultElevM: number;
+  seaLevelMode: boolean;
+  clampAboveDem: boolean;
 }
 
 export interface DemWorkerResponse {
@@ -18,6 +20,7 @@ export interface DemWorkerResponse {
   horizonAltitudes: Float64Array;
   mesh: {
     vertexCount: number;
+    groundElevM: number;
     minElev: number;
     maxElev: number;
     posElev: Float32Array;
@@ -46,12 +49,12 @@ function getCore(baseUrl: string): Promise<StarCoreModule> {
 }
 
 self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
-  const { requestId, baseUrl, bytes, latDeg, lonDeg, defaultElevM } = e.data;
+  const { requestId, baseUrl, bytes, latDeg, lonDeg, defaultElevM, seaLevelMode, clampAboveDem } = e.data;
   try {
     const core = await getCore(baseUrl);
     const grid = new core.DemGrid();
-    const ok = core.load_dem_from_uint8_array(bytes, grid);
-    if (!ok) {
+    const ok = seaLevelMode ? false : core.load_dem_from_uint8_array(bytes, grid);
+    if (!seaLevelMode && !ok) {
       grid.delete();
       const resp: DemWorkerResponse = {
         requestId,
@@ -62,6 +65,7 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
         horizonAltitudes: new Float64Array(0),
         mesh: {
           vertexCount: 0,
+          groundElevM: defaultElevM,
           minElev: 0,
           maxElev: 0,
           posElev: new Float32Array(0),
@@ -74,8 +78,11 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
       return;
     }
 
-    const sample = core.sample_dem_elevation(grid, latDeg, lonDeg);
-    const elevM = sample.ok ? sample.elevation_m : defaultElevM;
+    let elevM = seaLevelMode ? 0 : defaultElevM;
+    if (!seaLevelMode) {
+      const sample = core.sample_dem_elevation(grid, latDeg, lonDeg);
+      if (sample.ok) elevM = clampAboveDem ? Math.max(defaultElevM, sample.elevation_m) : sample.elevation_m;
+    }
     const obs = { latitude_deg: latDeg, longitude_deg: lonDeg, elevation_m: elevM };
     const profile = core.compute_horizon_profile(grid, obs, {
       azimuth_step_deg: 1.0,
@@ -84,10 +91,10 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
       observer_height_m: 1.7,
       enable_earth_curvature: true,
       enable_refraction: true,
-      sea_level_mode: false,
+      sea_level_mode: seaLevelMode,
     });
     const horizonAltitudes = core.horizon_profile_altitudes(profile);
-    const mesh = core.build_dem_mesh(grid, obs, 1.7, 1);
+    const mesh = core.build_dem_mesh(grid, obs, 1.7, clampAboveDem, seaLevelMode, true, true);
     const width = grid.width;
     const height = grid.height;
 
@@ -121,6 +128,7 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
       horizonAltitudes: new Float64Array(0),
       mesh: {
         vertexCount: 0,
+        groundElevM: defaultElevM,
         minElev: 0,
         maxElev: 0,
         posElev: new Float32Array(0),

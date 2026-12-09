@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -60,45 +61,52 @@ void set_horizon_profile_altitudes_js(star_core::HorizonProfile& profile, double
     profile.max_altitude_deg = vecFromJSArray<double>(float64_array);
 }
 
-/// 從 DEM 網格建置局部 3D 地形網格（完全對齊 desktop/terrain_surface.cpp 非線性網格與法線邏輯，+ 120km 外圍裙邊）
+/// 從 DEM 網格建置局部 3D 地形網格（完全對齊 desktop/terrain_surface.cpp::build_terrain_mesh）
 val build_dem_mesh_js(
     const star_core::DemGrid& grid,
     const star_core::GeoLocation& obs,
     double eye_height_m,
-    int /*stride*/) {
+    bool clamp_above_dem,
+    bool sea_level_mode,
+    bool enable_curvature,
+    bool enable_refraction) {
     val result = val::object();
-    if (grid.width < 2 || grid.height < 2 || grid.elevations_m.empty()) {
-        result.set("vertexCount", 0);
-        return result;
-    }
-
     constexpr double kEarthRadiusM = 6371000.0;
     constexpr double kRefractionCoeff = 0.13;
     constexpr double kPi = 3.14159265358979323846;
     constexpr double kDegToRad = kPi / 180.0;
     constexpr double kRadToDeg = 180.0 / kPi;
     const double cos_obs_lat = std::max(0.05, std::cos(obs.latitude_deg * kDegToRad));
+    const bool is_sea = sea_level_mode || grid.width < 2 || grid.height < 2 || grid.elevations_m.empty();
 
     double ground_elev = obs.elevation_m;
-    double dem_h = 0.0;
-    if (star_core::sample_dem_elevation(grid, obs.latitude_deg, obs.longitude_deg, dem_h)) {
-        ground_elev = std::max(ground_elev, dem_h);
+    if (!sea_level_mode && grid.width >= 2 && grid.height >= 2) {
+        double dem_h = 0.0;
+        if (star_core::sample_dem_elevation(grid, obs.latitude_deg, obs.longitude_deg, dem_h)) {
+            ground_elev = clamp_above_dem ? std::max(ground_elev, dem_h) : dem_h;
+        }
     }
     const double obs_elev = ground_elev + eye_height_m;
-    const double curv_factor = 1.0 - kRefractionCoeff;
+    const double curv_factor = (enable_curvature ? 1.0 : 0.0) - (enable_refraction ? kRefractionCoeff : 0.0);
 
-    const double dem_min_lat = grid.origin_lat_deg;
-    const double dem_max_lat = grid.origin_lat_deg + (grid.height - 1) * grid.cell_size_lat_deg;
-    const double dem_min_lon = grid.origin_lon_deg;
-    const double dem_max_lon = grid.origin_lon_deg + (grid.width - 1) * grid.cell_size_lon_deg;
-    const double extent_north_m = std::max(500.0, (dem_max_lat - obs.latitude_deg) * kDegToRad * kEarthRadiusM - 50.0);
-    const double extent_south_m = std::max(500.0, (obs.latitude_deg - dem_min_lat) * kDegToRad * kEarthRadiusM - 50.0);
-    const double extent_east_m = std::max(500.0, (dem_max_lon - obs.longitude_deg) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
-    const double extent_west_m = std::max(500.0, (obs.longitude_deg - dem_min_lon) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
+    double extent_north_m = is_sea ? 30000.0 : 25000.0;
+    double extent_south_m = extent_north_m;
+    double extent_east_m = extent_north_m;
+    double extent_west_m = extent_north_m;
+    if (!is_sea) {
+        const double dem_min_lat = grid.origin_lat_deg;
+        const double dem_max_lat = grid.origin_lat_deg + (grid.height - 1) * grid.cell_size_lat_deg;
+        const double dem_min_lon = grid.origin_lon_deg;
+        const double dem_max_lon = grid.origin_lon_deg + (grid.width - 1) * grid.cell_size_lon_deg;
+        extent_north_m = std::max(500.0, (dem_max_lat - obs.latitude_deg) * kDegToRad * kEarthRadiusM - 50.0);
+        extent_south_m = std::max(500.0, (obs.latitude_deg - dem_min_lat) * kDegToRad * kEarthRadiusM - 50.0);
+        extent_east_m = std::max(500.0, (dem_max_lon - obs.longitude_deg) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
+        extent_west_m = std::max(500.0, (obs.longitude_deg - dem_min_lon) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
+    }
 
     const int half_n = 120;
     const int n = half_n * 2 + 1;
-    const double linear_span = 600.0;
+    const double linear_span = is_sea ? 3000.0 : 600.0;
     auto map_axis = [linear_span](double u, double pos_ext, double neg_ext) -> double {
         const double ext = (u >= 0.0) ? pos_ext : neg_ext;
         const double lin = std::min(linear_span, ext * 0.25);
@@ -114,58 +122,69 @@ val build_dem_mesh_js(
         axis_north[static_cast<std::size_t>(i)] = map_axis(u, extent_north_m, extent_south_m);
     }
 
-    const int rows = n;
-    const int cols = n;
-    std::vector<float> pos_elev(static_cast<std::size_t>(rows) * cols * 4, 0.0f);
-    std::vector<float> normals(static_cast<std::size_t>(rows) * cols * 3, 0.0f);
+    std::vector<float> pos_elev(static_cast<std::size_t>(n) * n * 4, 0.0f);
+    std::vector<float> normals(static_cast<std::size_t>(n) * n * 3, 0.0f);
+    std::vector<std::uint8_t> valid_pt(static_cast<std::size_t>(n) * n, 1);
     double min_elev = 1e9;
     double max_elev = -1e9;
 
-    for (int r = 0; r < rows; ++r) {
+    for (int r = 0; r < n; ++r) {
         const double d_north = axis_north[static_cast<std::size_t>(r)];
         const double z = -d_north;
         const double lat = obs.latitude_deg + (d_north / kEarthRadiusM) * kRadToDeg;
-        for (int c = 0; c < cols; ++c) {
+        for (int c = 0; c < n; ++c) {
             const double x = axis_x[static_cast<std::size_t>(c)];
             const double lon = obs.longitude_deg + (x / (kEarthRadiusM * cos_obs_lat)) * kRadToDeg;
+            const std::size_t idx = static_cast<std::size_t>(r) * n + c;
 
-            double h_m = ground_elev;
-            if (star_core::sample_dem_elevation(grid, lat, lon, h_m)) {
-                min_elev = std::min(min_elev, h_m);
-                max_elev = std::max(max_elev, h_m);
-            } else {
-                h_m = ground_elev;
+            double h_m = 0.0;
+            if (!is_sea) {
+                if (!star_core::sample_dem_elevation(grid, lat, lon, h_m)) {
+                    valid_pt[idx] = 0;
+                    h_m = ground_elev;
+                } else {
+                    min_elev = std::min(min_elev, h_m);
+                    max_elev = std::max(max_elev, h_m);
+                }
             }
             const double d2 = x * x + z * z;
             const double y = (h_m - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM);
 
-            const std::size_t idx = (static_cast<std::size_t>(r) * cols + c) * 4;
-            pos_elev[idx + 0] = static_cast<float>(x);
-            pos_elev[idx + 1] = static_cast<float>(y);
-            pos_elev[idx + 2] = static_cast<float>(z);
-            pos_elev[idx + 3] = static_cast<float>(h_m);
+            pos_elev[idx * 4 + 0] = static_cast<float>(x);
+            pos_elev[idx * 4 + 1] = static_cast<float>(y);
+            pos_elev[idx * 4 + 2] = static_cast<float>(z);
+            pos_elev[idx * 4 + 3] = static_cast<float>(h_m);
         }
     }
 
-    if (min_elev > max_elev) {
+    if (is_sea) {
+        min_elev = 0.0;
+        max_elev = 100.0;
+    } else if (min_elev > max_elev) {
         min_elev = 0.0;
         max_elev = 1000.0;
     } else {
         max_elev = std::max(min_elev + 50.0, max_elev);
     }
 
-    // 計算頂點法線（對齊 desktop/terrain_surface.cpp: cross(tz, tx) 且保證 y >= 0）
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
+    for (int r = 0; r < n; ++r) {
+        for (int c = 0; c < n; ++c) {
+            const std::size_t nidx = (static_cast<std::size_t>(r) * n + c) * 3;
+            if (is_sea) {
+                normals[nidx + 0] = 0.0f;
+                normals[nidx + 1] = 1.0f;
+                normals[nidx + 2] = 0.0f;
+                continue;
+            }
             const int c0 = std::max(0, c - 1);
-            const int c1 = std::min(cols - 1, c + 1);
+            const int c1 = std::min(n - 1, c + 1);
             const int r0 = std::max(0, r - 1);
-            const int r1 = std::min(rows - 1, r + 1);
+            const int r1 = std::min(n - 1, r + 1);
 
-            const std::size_t iL = (static_cast<std::size_t>(r) * cols + c0) * 4;
-            const std::size_t iR = (static_cast<std::size_t>(r) * cols + c1) * 4;
-            const std::size_t iD = (static_cast<std::size_t>(r0) * cols + c) * 4;
-            const std::size_t iU = (static_cast<std::size_t>(r1) * cols + c) * 4;
+            const std::size_t iL = (static_cast<std::size_t>(r) * n + c0) * 4;
+            const std::size_t iR = (static_cast<std::size_t>(r) * n + c1) * 4;
+            const std::size_t iD = (static_cast<std::size_t>(r0) * n + c) * 4;
+            const std::size_t iU = (static_cast<std::size_t>(r1) * n + c) * 4;
 
             const float tx_x = pos_elev[iR + 0] - pos_elev[iL + 0];
             const float tx_y = pos_elev[iR + 1] - pos_elev[iL + 1];
@@ -193,8 +212,6 @@ val build_dem_mesh_js(
                 ny = -ny;
                 nz = -nz;
             }
-
-            const std::size_t nidx = (static_cast<std::size_t>(r) * cols + c) * 3;
             normals[nidx + 0] = nx;
             normals[nidx + 1] = ny;
             normals[nidx + 2] = nz;
@@ -202,13 +219,16 @@ val build_dem_mesh_js(
     }
 
     std::vector<std::uint32_t> indices;
-    indices.reserve(static_cast<std::size_t>(rows - 1) * (cols - 1) * 6 + static_cast<std::size_t>(rows + cols) * 12);
-    for (int r = 0; r < rows - 1; ++r) {
-        for (int c = 0; c < cols - 1; ++c) {
-            const std::uint32_t i00 = static_cast<std::uint32_t>(r * cols + c);
+    indices.reserve(static_cast<std::size_t>(n - 1) * (n - 1) * 6);
+    for (int r = 0; r < n - 1; ++r) {
+        for (int c = 0; c < n - 1; ++c) {
+            const std::uint32_t i00 = static_cast<std::uint32_t>(r * n + c);
             const std::uint32_t i10 = i00 + 1;
-            const std::uint32_t i01 = static_cast<std::uint32_t>((r + 1) * cols + c);
+            const std::uint32_t i01 = i00 + static_cast<std::uint32_t>(n);
             const std::uint32_t i11 = i01 + 1;
+            if (!valid_pt[i00] || !valid_pt[i10] || !valid_pt[i01] || !valid_pt[i11]) {
+                continue;
+            }
             indices.push_back(i00);
             indices.push_back(i10);
             indices.push_back(i01);
@@ -218,63 +238,8 @@ val build_dem_mesh_js(
         }
     }
 
-    // 延伸多段式外圍大地裙邊 (25km -> 45km -> 80km -> 120km)，消除 15km 圖磚邊界接縫
-    std::vector<std::uint32_t> border_inner;
-    border_inner.reserve(static_cast<std::size_t>(2 * (rows + cols) - 4));
-    for (int c = 0; c < cols; ++c) border_inner.push_back(static_cast<std::uint32_t>(c));
-    for (int r = 1; r < rows - 1; ++r) border_inner.push_back(static_cast<std::uint32_t>(r * cols + (cols - 1)));
-    for (int c = cols - 1; c >= 0; --c) border_inner.push_back(static_cast<std::uint32_t>((rows - 1) * cols + c));
-    for (int r = rows - 2; r >= 1; --r) border_inner.push_back(static_cast<std::uint32_t>(r * cols));
-
-    const float skirt_radii[4] = {25000.0f, 45000.0f, 80000.0f, 120000.0f};
-    const std::size_t b_cnt = border_inner.size();
-    std::vector<std::uint32_t> prev_ring = border_inner;
-    std::uint32_t total_verts = static_cast<std::uint32_t>(rows * cols);
-
-    for (int ring = 0; ring < 4; ++ring) {
-        const float target_r = skirt_radii[ring];
-        const float t_drop = static_cast<float>(ring + 1) / 4.0f;
-        const std::uint32_t ring_base = total_verts;
-        std::vector<std::uint32_t> curr_ring(b_cnt);
-
-        for (std::size_t i = 0; i < b_cnt; ++i) {
-            const std::uint32_t bi = border_inner[i];
-            const float bx = pos_elev[static_cast<std::size_t>(bi) * 4 + 0];
-            const float bz = pos_elev[static_cast<std::size_t>(bi) * 4 + 2];
-            const float be = pos_elev[static_cast<std::size_t>(bi) * 4 + 3];
-            const float len = std::max(1.0f, std::sqrt(bx * bx + bz * bz));
-            const float r_use = std::max(len + 1000.0f * static_cast<float>(ring + 1), target_r);
-            const float sx = (bx / len) * r_use;
-            const float sz = (bz / len) * r_use;
-            const float se = be + (static_cast<float>(min_elev) - be) * t_drop;
-            const double d2 = static_cast<double>(sx) * sx + static_cast<double>(sz) * sz;
-            const float sy = static_cast<float>((static_cast<double>(se) - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM));
-
-            pos_elev.push_back(sx);
-            pos_elev.push_back(sy);
-            pos_elev.push_back(sz);
-            pos_elev.push_back(se);
-            normals.push_back(0.0f);
-            normals.push_back(1.0f);
-            normals.push_back(0.0f);
-            curr_ring[i] = ring_base + static_cast<std::uint32_t>(i);
-        }
-
-        for (std::size_t i = 0; i < b_cnt; ++i) {
-            const std::size_t next = (i + 1) % b_cnt;
-            indices.push_back(prev_ring[i]);
-            indices.push_back(curr_ring[i]);
-            indices.push_back(curr_ring[next]);
-            indices.push_back(prev_ring[i]);
-            indices.push_back(curr_ring[next]);
-            indices.push_back(prev_ring[next]);
-        }
-
-        prev_ring = std::move(curr_ring);
-        total_verts += static_cast<std::uint32_t>(b_cnt);
-    }
-
-    result.set("vertexCount", static_cast<int>(total_verts));
+    result.set("vertexCount", n * n);
+    result.set("groundElevM", ground_elev);
     result.set("minElev", min_elev);
     result.set("maxElev", max_elev);
     result.set("posElev", val::global("Float32Array").new_(typed_memory_view(pos_elev.size(), pos_elev.data())));
@@ -364,6 +329,221 @@ val scan_nightly_window_js(
     }
     out.set("slots", slots);
     return out;
+}
+
+/// 連續掃描多天（預設 30 天）目標天體之夜間可拍窗口與月相干擾
+val scan_multi_night_windows_js(
+    const star_core::EquatorialCoord& target_eq,
+    const star_core::GeoLocation& obs,
+    const star_core::HorizonProfile& horizon,
+    bool sea_level_mode,
+    const star_core::UtcDateTime& first_night_start_utc,
+    int num_days,
+    int night_duration_hours,
+    double min_alt_deg) {
+    const auto days = star_core::scan_multi_night_windows(
+        target_eq, obs, horizon, sea_level_mode, first_night_start_utc, num_days, night_duration_hours, min_alt_deg);
+    val arr = val::array();
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        val d = val::object();
+        d.set("night_start_utc", days[i].night_start_utc);
+        d.set("best_utc", days[i].best_utc);
+        d.set("best_alt_deg", days[i].best_alt_deg);
+        d.set("moon_illum_pct", days[i].moon_illum_pct);
+        d.set("shootable_minutes", days[i].shootable_minutes);
+        d.set("ideal_dark_minutes", days[i].ideal_dark_minutes);
+        d.set("score_100", days[i].score_100);
+        arr.set(i, d);
+    }
+    return arr;
+}
+
+/// 計算太陽系行星位置（完全對齊 desktop/catalog_ephemeris.cpp）
+val compute_solar_system_bodies_js(double jd) {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDegToRad = kPi / 180.0;
+    struct PlanetElem {
+        const char* id;
+        const char* name;
+        double a, da, e, de, I, dI, L, dL, wbar, dwbar, node, dnode;
+        float H_mag, r, g, b;
+        bool has_rings;
+    };
+    static const PlanetElem kEarth = {
+        "Earth", "Earth", 1.00000261, 0.00000562, 0.01671123, -0.00004392, -0.00001531, -0.01294668,
+        100.46457166, 35999.37244981, 102.93768193, 0.32327364, 0.0, 0.0, 0.0f, 1, 1, 1, false};
+    static const PlanetElem kPlanets[] = {
+        {"Mercury", "Mercury (水星)", 0.38709927, 0.00000037, 0.20563593, 0.00001906, 7.00497902, -0.00594749, 252.25032350, 149472.67411175, 77.45779628, 0.16047689, 48.33076593, -0.12534081, -0.42f, 0.78f, 0.75f, 0.72f, false},
+        {"Venus",   "Venus (金星)",   0.72333566, 0.00000390, 0.00677672, -0.00004107, 3.39467605, -0.00078890, 181.97909950, 58517.81538729, 131.60246718, 0.00268329, 76.67984255, -0.27769418, -4.40f, 1.00f, 0.96f, 0.84f, false},
+        {"Mars",    "Mars (火星)",    1.52371034, 0.00001847, 0.09339410, 0.00007882, 1.84969142, -0.00813131, -4.55343205, 19140.30268499, -23.94362959, 0.44441088, 49.55953891, -0.29257343, -1.52f, 1.00f, 0.56f, 0.36f, false},
+        {"Jupiter", "Jupiter (木星)", 5.20288700, -0.00011607, 0.04838624, -0.00013253, 1.30439695, -0.00183714, 34.39644051, 3034.74612775, 14.72847983, 0.21252668, 100.47390909, 0.20469106, -9.40f, 0.96f, 0.88f, 0.72f, false},
+        {"Saturn",  "Saturn (土星)",  9.53667594, -0.00125060, 0.05386179, -0.00050991, 2.48599187, 0.00193609, 49.95424423, 1222.49362201, 92.59887831, -0.41897216, 113.66242448, -0.28867794, -8.88f, 0.95f, 0.84f, 0.60f, true},
+        {"Uranus",  "Uranus (天王星)", 19.18916464, -0.00196176, 0.04725744, -0.00004397, 0.77263783, -0.00242939, 313.23810451, 428.48202785, 170.95427630, 0.40805281, 74.01692503, 0.04240589, -7.19f, 0.65f, 0.92f, 0.95f, false},
+        {"Neptune", "Neptune (海王星)", 30.06992276, 0.00026291, 0.00859048, 0.00005105, 1.77004347, 0.00035372, -55.12002969, 218.45945325, 44.96476227, -0.32241464, 131.78422574, -0.00508664, -6.87f, 0.42f, 0.64f, 1.00f, false},
+    };
+    auto helio = [kPi, kDegToRad](const PlanetElem& el, double T, double& xe, double& ye, double& ze, double& r_au) {
+        const double a = el.a + el.da * T;
+        const double e = std::clamp(el.e + el.de * T, 0.0, 0.95);
+        const double I = (el.I + el.dI * T) * kDegToRad;
+        const double L = (el.L + el.dL * T) * kDegToRad;
+        const double wbar = (el.wbar + el.dwbar * T) * kDegToRad;
+        const double node = (el.node + el.dnode * T) * kDegToRad;
+        const double w = wbar - node;
+        double M = std::fmod(L - wbar, 2.0 * kPi);
+        if (M > kPi) M -= 2.0 * kPi;
+        if (M < -kPi) M += 2.0 * kPi;
+        double E = M + e * std::sin(M);
+        for (int it = 0; it < 5; ++it) E -= (E - e * std::sin(E) - M) / (1.0 - e * std::cos(E));
+        const double xp = a * (std::cos(E) - e);
+        const double yp = a * std::sqrt(std::max(0.0, 1.0 - e * e)) * std::sin(E);
+        const double cw = std::cos(w), sw = std::sin(w);
+        const double co = std::cos(node), so = std::sin(node);
+        const double cI = std::cos(I), sI = std::sin(I);
+        xe = (cw * co - sw * so * cI) * xp + (-sw * co - cw * so * cI) * yp;
+        ye = (cw * so + sw * co * cI) * xp + (-sw * so + cw * co * cI) * yp;
+        ze = (sw * sI) * xp + (cw * sI) * yp;
+        r_au = std::sqrt(xe * xe + ye * ye + ze * ze);
+    };
+    const double T = (jd - 2451545.0) / 36525.0;
+    double ex = 0, ey = 0, ez = 0, er = 1.0;
+    helio(kEarth, T, ex, ey, ez, er);
+    const double ce = std::cos(23.43928 * kDegToRad), se = std::sin(23.43928 * kDegToRad);
+    val arr = val::array();
+    int idx = 0;
+    for (const auto& p : kPlanets) {
+        double px = 0, py = 0, pz = 0, pr = 1.0;
+        helio(p, T, px, py, pz, pr);
+        const double dx = px - ex, dy = py - ey, dz = pz - ez;
+        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const double xeq = dx, yeq = dy * ce - dz * se, zeq = dy * se + dz * ce;
+        double ra_h = std::atan2(yeq, xeq) * (12.0 / kPi);
+        if (ra_h < 0.0) ra_h += 24.0;
+        const double dec_d = std::atan2(zeq, std::sqrt(xeq * xeq + yeq * yeq)) * (180.0 / kPi);
+        const double cos_ph = std::clamp((pr * pr + dist * dist - er * er) / std::max(1e-6, 2.0 * pr * dist), -1.0, 1.0);
+        const double ph_deg = std::acos(cos_ph) * (180.0 / kPi);
+        const float vmag = p.H_mag + 5.0f * static_cast<float>(std::log10(std::max(0.05, pr * dist))) + 0.015f * static_cast<float>(ph_deg);
+
+        val item = val::object();
+        item.set("id", std::string(p.id));
+        item.set("name", std::string(p.name));
+        item.set("ra_hours", ra_h);
+        item.set("dec_deg", dec_d);
+        item.set("dist_au", dist);
+        item.set("mag", vmag);
+        item.set("r", p.r);
+        item.set("g", p.g);
+        item.set("b", p.b);
+        item.set("has_rings", p.has_rings);
+        arr.set(idx++, item);
+    }
+    return arr;
+}
+
+/// 推算人造衛星（SAT1 二進位格式）即時地平座標與日照狀態
+val propagate_satellites_js(
+    const val& uint8_array,
+    double jd,
+    const star_core::GeoLocation& obs,
+    const star_core::UtcDateTime& utc,
+    const star_core::EquatorialCoord& sun_eq) {
+    val arr = val::array();
+    const auto bytes = vecFromJSArray<std::uint8_t>(uint8_array);
+    if (bytes.size() < 12 || std::memcmp(bytes.data(), "SAT1", 4) != 0) return arr;
+    std::uint32_t ver = 0, cnt = 0;
+    std::memcpy(&ver, bytes.data() + 4, 4);
+    std::memcpy(&cnt, bytes.data() + 8, 4);
+    if (ver != 1 || cnt == 0 || cnt > 50000) return arr;
+
+#pragma pack(push, 1)
+    struct Rec {
+        char name[28];
+        std::uint32_t norad_id;
+        double epoch_jd;
+        float inc_deg;
+        float raan_deg;
+        float ecc;
+        float argp_deg;
+        float ma_deg;
+        float mean_motion;
+        float bstar;
+    };
+#pragma pack(pop)
+    if (bytes.size() < 12 + static_cast<std::size_t>(cnt) * sizeof(Rec)) return arr;
+
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDegToRad = kPi / 180.0;
+    constexpr double kTwoPi = 2.0 * kPi;
+    constexpr double kMu = 398600.4418;
+    constexpr double kRe = 6378.137;
+    constexpr double kJ2 = 1.08263e-3;
+
+    const double sun_ra = sun_eq.ra_hours * 15.0 * kDegToRad;
+    const double sun_dec = sun_eq.dec_deg * kDegToRad;
+    const double sun_ux = std::cos(sun_dec) * std::cos(sun_ra);
+    const double sun_uy = std::cos(sun_dec) * std::sin(sun_ra);
+    const double sun_uz = std::sin(sun_dec);
+    const double gmst_rad = star_core::compute_gmst_deg(jd) * kDegToRad;
+    const double lst = gmst_rad + obs.longitude_deg * kDegToRad;
+    const double lat_r = obs.latitude_deg * kDegToRad;
+    const double r_obs = kRe + obs.elevation_m * 0.001;
+    const double ox = r_obs * std::cos(lat_r) * std::cos(lst);
+    const double oy = r_obs * std::cos(lat_r) * std::sin(lst);
+    const double oz = r_obs * std::sin(lat_r);
+
+    int out_idx = 0;
+    for (std::uint32_t i = 0; i < cnt; ++i) {
+        Rec r{};
+        std::memcpy(&r, bytes.data() + 12 + static_cast<std::size_t>(i) * sizeof(Rec), sizeof(Rec));
+        const double n_rad_s = static_cast<double>(r.mean_motion) * kTwoPi / 86400.0;
+        if (n_rad_s <= 1e-8) continue;
+        const double a = std::cbrt(kMu / (n_rad_s * n_rad_s));
+        const double e = std::clamp(static_cast<double>(r.ecc), 0.0, 0.90);
+        const double inc = static_cast<double>(r.inc_deg) * kDegToRad;
+        const double dt_s = (jd - r.epoch_jd) * 86400.0;
+        const double p_l = a * (1.0 - e * e);
+        const double j2_fac = -1.5 * kJ2 * (kRe / p_l) * (kRe / p_l) * n_rad_s;
+        const double raan = static_cast<double>(r.raan_deg) * kDegToRad + j2_fac * std::cos(inc) * dt_s;
+        const double argp = static_cast<double>(r.argp_deg) * kDegToRad + j2_fac * (2.5 * std::sin(inc) * std::sin(inc) - 2.0) * dt_s;
+        double M = std::fmod(static_cast<double>(r.ma_deg) * kDegToRad + n_rad_s * dt_s, kTwoPi);
+        if (M < 0.0) M += kTwoPi;
+        double E = M + e * std::sin(M);
+        for (int it = 0; it < 4; ++it) E -= (E - e * std::sin(E) - M) / (1.0 - e * std::cos(E));
+        const double xo = a * (std::cos(E) - e);
+        const double yo = a * std::sqrt(std::max(0.0, 1.0 - e * e)) * std::sin(E);
+        const double cw = std::cos(argp), sw = std::sin(argp);
+        const double co = std::cos(raan), so = std::sin(raan);
+        const double ci = std::cos(inc), si = std::sin(inc);
+        const double sx = (cw * co - sw * so * ci) * xo + (-sw * co - cw * so * ci) * yo;
+        const double sy = (cw * so + sw * co * ci) * xo + (-sw * so + cw * co * ci) * yo;
+        const double sz = (sw * si) * xo + (cw * si) * yo;
+        const double r_sat = std::sqrt(sx * sx + sy * sy + sz * sz);
+
+        const double rx = sx - ox, ry = sy - oy, rz = sz - oz;
+        const double range_km = std::sqrt(rx * rx + ry * ry + rz * rz);
+        double ra_h = std::atan2(ry, rx) * (12.0 / kPi);
+        if (ra_h < 0.0) ra_h += 24.0;
+        const double dec_d = std::atan2(rz, std::sqrt(rx * rx + ry * ry)) * (180.0 / kPi);
+        const auto hz = star_core::equatorial_to_horizontal({ra_h, dec_d}, obs, utc);
+        if (hz.altitude_deg < -2.0) continue;
+
+        const double proj = sx * sun_ux + sy * sun_uy + sz * sun_uz;
+        const bool sunlit = (proj >= 0.0) || (std::max(0.0, r_sat * r_sat - proj * proj) > (6371.0 * 6371.0));
+        std::size_t nlen = 0;
+        while (nlen < sizeof(r.name) && r.name[nlen] != '\0') ++nlen;
+
+        val item = val::object();
+        item.set("name", std::string(r.name, nlen));
+        item.set("norad_id", r.norad_id);
+        item.set("ra_hours", ra_h);
+        item.set("dec_deg", dec_d);
+        item.set("az_deg", hz.azimuth_deg);
+        item.set("alt_deg", hz.altitude_deg);
+        item.set("range_km", range_km);
+        item.set("alt_km", r_sat - kRe);
+        item.set("sunlit", sunlit);
+        arr.set(out_idx++, item);
+    }
+    return arr;
 }
 
 }  // namespace
@@ -508,8 +688,11 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
     function("compute_camera_fov", &star_core::compute_camera_fov);
     function("compute_exposure_recommendation", &star_core::compute_exposure_recommendation);
     function("scan_nightly_window", &scan_nightly_window_js);
+    function("scan_multi_night_windows", &scan_multi_night_windows_js);
 
-    // --- star_catalog ---
+    // --- star_catalog & ephemeris ---
     function("get_bright_stars", &get_bright_stars_js);
     function("get_constellation_segments", &get_constellation_segments_js);
+    function("compute_solar_system_bodies", &compute_solar_system_bodies_js);
+    function("propagate_satellites", &propagate_satellites_js);
 }

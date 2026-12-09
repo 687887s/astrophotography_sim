@@ -39,12 +39,17 @@ export interface RenderFrameParams {
   nelmLimit: number;
   clarity: number;
   showGrid: boolean;
+  showEqGrid: boolean;
   showHorizonLine: boolean;
   showTerrain: boolean;
+  seaLevelMode: boolean;
+  pureSkyMode: boolean;
   showContours: boolean;
   enableFog: boolean;
   showConstellations: boolean;
   showDso: boolean;
+  showPlanets: boolean;
+  showSatellites: boolean;
   showClouds: boolean;
   cloudLow: number;
   cloudMid: number;
@@ -114,6 +119,21 @@ export class WebGLSkyRenderer {
   private readonly constVao: WebGLVertexArrayObject;
   private readonly constVbo: WebGLBuffer;
   private constVertexCount = 0;
+
+  private readonly eqGridVao: WebGLVertexArrayObject;
+  private eqGridVertexCount = 0;
+
+  private readonly planetVao: WebGLVertexArrayObject;
+  private readonly planetVbo: WebGLBuffer;
+  private planetCount = 0;
+
+  private readonly satVao: WebGLVertexArrayObject;
+  private readonly satVbo: WebGLBuffer;
+  private satCount = 0;
+
+  private readonly trailVao: WebGLVertexArrayObject;
+  private readonly trailVbo: WebGLBuffer;
+  private trailVertexCount = 0;
 
   private readonly gridVao: WebGLVertexArrayObject;
   private gridVertexCount = 0;
@@ -241,6 +261,48 @@ export class WebGLSkyRenderer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
 
+    // Equatorial RA/Dec Grid VAO
+    this.eqGridVao = gl.createVertexArray()!;
+    this.buildEqGrid();
+
+    // Planets VAO
+    this.planetVao = gl.createVertexArray()!;
+    this.planetVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.planetVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.planetVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, STRIDE, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, STRIDE, 6 * 4);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STRIDE, 7 * 4);
+
+    // Satellites VAO
+    this.satVao = gl.createVertexArray()!;
+    this.satVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.satVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.satVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, STRIDE, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, STRIDE, 6 * 4);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STRIDE, 7 * 4);
+
+    // Star trail preview VAO
+    this.trailVao = gl.createVertexArray()!;
+    this.trailVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.trailVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.trailVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+
     // Az/Alt Grid VAO
     this.gridVao = gl.createVertexArray()!;
     this.buildAzAltGrid();
@@ -321,6 +383,57 @@ export class WebGLSkyRenderer {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+  }
+
+  private buildEqGrid(): void {
+    const gl = this.gl;
+    const verts: number[] = [];
+    const pushEq = (raH: number, decD: number) => {
+      const ra = (raH * 15 * Math.PI) / 180;
+      const dec = (decD * Math.PI) / 180;
+      const c = Math.cos(dec);
+      verts.push(c * Math.cos(ra), c * Math.sin(ra), Math.sin(dec));
+    };
+    for (let dec = -75; dec <= 75; dec += 15) {
+      for (let ra = 0; ra < 24; ra += 0.5) {
+        pushEq(ra, dec);
+        pushEq(ra + 0.5, dec);
+      }
+    }
+    for (let ra = 0; ra < 24; ra += 2) {
+      for (let dec = -85; dec < 85; dec += 5) {
+        pushEq(ra, dec);
+        pushEq(ra, dec + 5);
+      }
+    }
+    this.eqGridVertexCount = verts.length / 3;
+    const vbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.eqGridVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  }
+
+  uploadPlanets(buffer: Float32Array, count: number): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.planetVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.DYNAMIC_DRAW);
+    this.planetCount = count;
+  }
+
+  uploadSatellites(buffer: Float32Array, count: number): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.satVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.DYNAMIC_DRAW);
+    this.satCount = count;
+  }
+
+  uploadStarTrail(verts: Float32Array): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.trailVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    this.trailVertexCount = verts.length / 7;
   }
 
   uploadStars(buffer: Float32Array, count: number): void {
@@ -488,7 +601,7 @@ export class WebGLSkyRenderer {
       gl.drawArrays(gl.POINTS, 0, this.dsoCount);
     }
 
-    // 2c. Constellation Lines Pass
+    // 2c. Constellation Lines & Equatorial Grid Pass
     if (p.showConstellations && this.constVertexCount > 0 && dayK < 0.85) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -503,6 +616,59 @@ export class WebGLSkyRenderer {
       gl.uniform4f(gl.getUniformLocation(this.eqLineProg, 'uColor'), 0.36, 0.62, 0.92, 0.34 * (1 - dayK));
       gl.bindVertexArray(this.constVao);
       gl.drawArrays(gl.LINES, 0, this.constVertexCount);
+    }
+
+    if (p.showEqGrid && this.eqGridVertexCount > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.eqLineProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.eqLineProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.eqLineProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.eqLineProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.eqLineProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uSkyRadius'), 76000);
+      gl.uniform4f(gl.getUniformLocation(this.eqLineProg, 'uColor'), 0.65, 0.42, 0.88, 0.22);
+      gl.bindVertexArray(this.eqGridVao);
+      gl.drawArrays(gl.LINES, 0, this.eqGridVertexCount);
+    }
+
+    // 2d. Planets & Satellites Pass
+    if (p.showPlanets && this.planetCount > 0 && dayK < 0.92) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.starProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.starProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.starProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uNelmLimit'), 12.0);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uClarity'), p.clarity);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uSkyRadius'), 79500);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uDpr'), this.dpr);
+      gl.bindVertexArray(this.planetVao);
+      gl.drawArrays(gl.POINTS, 0, this.planetCount);
+    }
+
+    if (p.showSatellites && this.satCount > 0 && dayK < 0.75) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.starProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.starProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.starProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uNelmLimit'), 12.0);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uClarity'), p.clarity * (1 - dayK));
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uSkyRadius'), 78500);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uDpr'), this.dpr);
+      gl.bindVertexArray(this.satVao);
+      gl.drawArrays(gl.POINTS, 0, this.satCount);
     }
 
     // 3. Moon Disc Pass (alpha blend)
@@ -553,8 +719,8 @@ export class WebGLSkyRenderer {
       gl.drawArrays(gl.LINES, 0, this.gridVertexCount);
     }
 
-    // 5. 3D DEM Terrain Pass (Perspective: direct; Stereographic: Cubemap -> Blit)
-    if (p.showTerrain && this.terrainIndexCount > 0) {
+    // 5. 3D DEM Terrain Pass (skip in pureSkyMode)
+    if (!p.pureSkyMode && p.showTerrain && this.terrainIndexCount > 0) {
       gl.useProgram(this.terrainProg);
       gl.uniform4f(
         gl.getUniformLocation(this.terrainProg, 'uSkyColorMinElev'),
@@ -569,6 +735,7 @@ export class WebGLSkyRenderer {
       gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uMoonIllum'), p.moonIllum);
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uShowContours'), p.showContours ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uEnableFog'), p.enableFog ? 1 : 0);
+      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uSeaLevelMode'), p.seaLevelMode ? 1 : 0);
       gl.bindVertexArray(this.terrainVao);
 
       if (activeProj === 1) {
@@ -631,9 +798,14 @@ export class WebGLSkyRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.basicProg);
-    if (p.showHorizonLine && this.horizonVertexCount > 0) {
+    if (!p.pureSkyMode && p.showHorizonLine && this.horizonVertexCount > 0) {
       gl.bindVertexArray(this.horizonVao);
       gl.drawArrays(gl.LINES, 0, this.horizonVertexCount);
+    }
+
+    if (this.trailVertexCount > 0) {
+      gl.bindVertexArray(this.trailVao);
+      gl.drawArrays(gl.LINES, 0, this.trailVertexCount);
     }
 
     if (p.selectedStarAzAlt) {

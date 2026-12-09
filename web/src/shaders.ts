@@ -588,9 +588,18 @@ uniform float uMaxElev;
 uniform float uMoonIllum;
 uniform int uShowContours;
 uniform int uEnableFog;
+uniform int uSeaLevelMode;
 
 void main() {
     if (vClipZ < 0.0) discard;
+
+    if (uSeaLevelMode == 1) {
+        float dist = length(vWorldPos.xz);
+        float fog = (uEnableFog == 1) ? clamp(1.0 - exp(-max(0.0, dist - 3000.0) / 14000.0), 0.0, 1.0) : 0.0;
+        vec3 sea_col = mix(vec3(0.03, 0.08, 0.16), uSkyColorMinElev.rgb, fog);
+        FragColor = vec4(sea_col, 0.92);
+        return;
+    }
 
     vec3 n = normalize(vNormal);
     vec3 sun_d = normalize(uSunDirAlt.xyz);
@@ -637,9 +646,8 @@ void main() {
 
     if (uEnableFog == 1) {
         float dist = length(vWorldPos.xz);
-        float fog = clamp(1.0 - exp(-max(0.0, dist - 3000.0) / 18000.0), 0.0, 0.78);
-        vec3 haze_col = mix(uSkyColorMinElev.rgb, vec3(0.32, 0.42, 0.56) * sun_vis + vec3(0.02, 0.03, 0.05) * (1.0 - sun_vis), 0.45);
-        out_col = mix(out_col, haze_col, fog);
+        float fog = clamp(1.0 - exp(-max(0.0, dist - 2500.0) / 11000.0), 0.0, 0.96);
+        out_col = mix(out_col, uSkyColorMinElev.rgb, fog);
     }
 
     vec3 mapped_col = clamp((out_col * (2.51 * out_col + 0.03)) / (out_col * (2.43 * out_col + 0.59) + 0.14), 0.0, 1.0);
