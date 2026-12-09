@@ -1,0 +1,445 @@
+import {
+  BASIC_FRAG,
+  BASIC_VERT,
+  MOON_DISC_FRAG,
+  QUAD_VERT,
+  SKY_SCATTER_FRAG,
+  STAR_FRAG,
+  STAR_VERT,
+  TERRAIN_FRAG,
+  TERRAIN_VERT,
+} from './shaders';
+import {
+  buildEquatorialToHorizontalMat3,
+  horizontalToCartesian,
+  makeLookAt,
+  makePerspective,
+  normalizeVec3,
+  type Vec3,
+} from './math3d';
+import type { DemMeshData } from './starCore';
+
+export interface RenderFrameParams {
+  yawDeg: number;
+  pitchDeg: number;
+  fovDeg: number;
+  projMode: number; // 0: Stereographic, 1: Perspective, 2: Auto
+  lstDeg: number;
+  latDeg: number;
+  sunAzDeg: number;
+  sunAltDeg: number;
+  moonAzDeg: number;
+  moonAltDeg: number;
+  moonIllum: number;
+  nelmLimit: number;
+  clarity: number;
+  showGrid: boolean;
+  showHorizonLine: boolean;
+  showTerrain: boolean;
+  showContours: boolean;
+  enableFog: boolean;
+  selectedStarAzAlt?: { azDeg: number; altDeg: number } | null;
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const sh = gl.createShader(type);
+  if (!sh) throw new Error('Failed to create WebGLShader');
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(sh) ?? 'Unknown shader error';
+    gl.deleteShader(sh);
+    throw new Error(`Shader compile error: ${info}`);
+  }
+  return sh;
+}
+
+function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  const prog = gl.createProgram();
+  if (!prog) throw new Error('Failed to create WebGLProgram');
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(prog) ?? 'Unknown link error';
+    gl.deleteProgram(prog);
+    throw new Error(`Program link error: ${info}`);
+  }
+  return prog;
+}
+
+export class WebGLSkyRenderer {
+  private readonly gl: WebGL2RenderingContext;
+  private readonly skyProg: WebGLProgram;
+  private readonly moonProg: WebGLProgram;
+  private readonly starProg: WebGLProgram;
+  private readonly basicProg: WebGLProgram;
+  private readonly terrainProg: WebGLProgram;
+
+  private readonly quadVao: WebGLVertexArrayObject;
+  private readonly starVao: WebGLVertexArrayObject;
+  private readonly starVbo: WebGLBuffer;
+  private starCount = 0;
+
+  private readonly gridVao: WebGLVertexArrayObject;
+  private gridVertexCount = 0;
+
+  private readonly horizonVao: WebGLVertexArrayObject;
+  private readonly horizonVbo: WebGLBuffer;
+  private horizonVertexCount = 0;
+
+  private readonly markerVao: WebGLVertexArrayObject;
+  private readonly markerVbo: WebGLBuffer;
+
+  private readonly terrainVao: WebGLVertexArrayObject;
+  private readonly terrainPosVbo: WebGLBuffer;
+  private readonly terrainNormVbo: WebGLBuffer;
+  private readonly terrainEbo: WebGLBuffer;
+  private terrainIndexCount = 0;
+  private terrainMinElev = 0;
+  private terrainMaxElev = 4000;
+
+  private width = 1280;
+  private height = 720;
+  private dpr = 1;
+
+  constructor(canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true });
+    if (!gl) {
+      throw new Error('您的瀏覽器不支援 WebGL2');
+    }
+    this.gl = gl;
+
+    this.skyProg = createProgram(gl, QUAD_VERT, SKY_SCATTER_FRAG);
+    this.moonProg = createProgram(gl, QUAD_VERT, MOON_DISC_FRAG);
+    this.starProg = createProgram(gl, STAR_VERT, STAR_FRAG);
+    this.basicProg = createProgram(gl, BASIC_VERT, BASIC_FRAG);
+    this.terrainProg = createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG);
+
+    // Fullscreen quad
+    this.quadVao = gl.createVertexArray()!;
+    const quadVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.quadVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // Starfield VAO
+    this.starVao = gl.createVertexArray()!;
+    this.starVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.starVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.starVbo);
+    const STRIDE = 8 * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, STRIDE, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, STRIDE, 6 * 4);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STRIDE, 7 * 4);
+
+    // Az/Alt Grid VAO
+    this.gridVao = gl.createVertexArray()!;
+    this.buildAzAltGrid();
+
+    // Horizon curve VAO
+    this.horizonVao = gl.createVertexArray()!;
+    this.horizonVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.horizonVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.horizonVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+
+    // Selected marker VAO
+    this.markerVao = gl.createVertexArray()!;
+    this.markerVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.markerVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.markerVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+
+    // Terrain VAO
+    this.terrainVao = gl.createVertexArray()!;
+    this.terrainPosVbo = gl.createBuffer()!;
+    this.terrainNormVbo = gl.createBuffer()!;
+    this.terrainEbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.terrainVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainPosVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainNormVbo);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainEbo);
+
+    gl.bindVertexArray(null);
+  }
+
+  private buildAzAltGrid(): void {
+    const gl = this.gl;
+    const verts: number[] = [];
+    const R = 75000;
+    const pushPt = (p: Vec3, r: number, g: number, b: number, a: number) => {
+      verts.push(p.x, p.y, p.z, r, g, b, a);
+    };
+
+    // Altitude circles every 15 deg (0..75)
+    for (let alt = 0; alt <= 75; alt += 15) {
+      const a = alt === 0 ? 0.35 : 0.16;
+      const r = alt === 0 ? 0.35 : 0.28;
+      const g = alt === 0 ? 0.65 : 0.48;
+      const b = alt === 0 ? 0.85 : 0.72;
+      for (let az = 0; az < 360; az += 5) {
+        pushPt(horizontalToCartesian(az, alt, R), r, g, b, a);
+        pushPt(horizontalToCartesian(az + 5, alt, R), r, g, b, a);
+      }
+    }
+
+    // Azimuth spokes every 30 deg
+    for (let az = 0; az < 360; az += 30) {
+      const isCardinal = az % 90 === 0;
+      const a = isCardinal ? 0.28 : 0.14;
+      for (let alt = 0; alt < 85; alt += 5) {
+        pushPt(horizontalToCartesian(az, alt, R), 0.3, 0.55, 0.8, a);
+        pushPt(horizontalToCartesian(az, alt + 5, R), 0.3, 0.55, 0.8, a);
+      }
+    }
+
+    this.gridVertexCount = verts.length / 7;
+    const gridVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.gridVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+  }
+
+  uploadStars(buffer: Float32Array, count: number): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.starVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.STATIC_DRAW);
+    this.starCount = count;
+  }
+
+  uploadHorizonProfile(altitudesDeg: Float64Array, stepDeg: number): void {
+    const gl = this.gl;
+    const n = altitudesDeg.length;
+    if (n === 0) return;
+    const verts: number[] = [];
+    const R = 74000;
+    for (let i = 0; i < n; i++) {
+      const az0 = i * stepDeg;
+      const alt0 = altitudesDeg[i];
+      const az1 = ((i + 1) % n) * stepDeg;
+      const alt1 = altitudesDeg[(i + 1) % n];
+      const p0 = horizontalToCartesian(az0, alt0, R);
+      const p1 = horizontalToCartesian(az1, alt1, R);
+      verts.push(p0.x, p0.y, p0.z, 0.95, 0.55, 0.25, 0.72);
+      verts.push(p1.x, p1.y, p1.z, 0.95, 0.55, 0.25, 0.72);
+    }
+    this.horizonVertexCount = verts.length / 7;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.horizonVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  }
+
+  uploadTerrainMesh(mesh: DemMeshData): void {
+    const gl = this.gl;
+    if (mesh.vertexCount === 0) {
+      this.terrainIndexCount = 0;
+      return;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainPosVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.posElev, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainNormVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.normals, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.terrainEbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+    this.terrainIndexCount = mesh.indices.length;
+    this.terrainMinElev = mesh.minElev;
+    this.terrainMaxElev = mesh.maxElev;
+  }
+
+  resize(cssWidth: number, cssHeight: number, dpr: number): void {
+    this.dpr = Math.min(2, Math.max(1, dpr));
+    this.width = Math.max(1, Math.floor(cssWidth * this.dpr));
+    this.height = Math.max(1, Math.floor(cssHeight * this.dpr));
+    const canvas = this.gl.canvas as HTMLCanvasElement;
+    if (canvas.width !== this.width || canvas.height !== this.height) {
+      canvas.width = this.width;
+      canvas.height = this.height;
+    }
+    this.gl.viewport(0, 0, this.width, this.height);
+  }
+
+  render(p: RenderFrameParams): void {
+    const gl = this.gl;
+    const aspect = this.width / Math.max(1, this.height);
+    const activeProj = p.projMode === 2 ? (p.fovDeg >= 80 ? 0 : 1) : p.projMode;
+    const stereoScale = 1.0 / Math.max(0.15, Math.tan((p.fovDeg * Math.PI) / 180 * 0.25));
+    const tanHalfFov = Math.tan(((p.fovDeg * Math.PI) / 180) * 0.5);
+
+    const lookDir = horizontalToCartesian(p.yawDeg, p.pitchDeg, 1);
+    const view = makeLookAt({ x: 0, y: 0, z: 0 }, lookDir, { x: 0, y: 1, z: 0 });
+    const proj = makePerspective(p.fovDeg, aspect, 5.0, 200000.0);
+
+    // InvRot columns = world basis in camera space transposed (c0=right, c1=up, c2=back)
+    const invRot = new Float32Array([
+      view[0], view[4], view[8],
+      view[1], view[5], view[9],
+      view[2], view[6], view[10],
+    ]);
+
+    const sunDir = normalizeVec3(horizontalToCartesian(p.sunAzDeg, p.sunAltDeg, 1));
+    const moonDir = normalizeVec3(horizontalToCartesian(p.moonAzDeg, p.moonAltDeg, 1));
+
+    // Base sky zenith color
+    const dayK = Math.max(0, Math.min(1, (p.sunAltDeg + 2) / 18));
+    const twiK = Math.max(0, Math.min(1, (p.sunAltDeg + 18) / 16)) * (1 - dayK);
+    const baseSkyR = 0.008 + 0.06 * twiK + 0.16 * dayK;
+    const baseSkyG = 0.013 + 0.11 * twiK + 0.38 * dayK;
+    const baseSkyB = 0.028 + 0.24 * twiK + 0.78 * dayK;
+
+    gl.clearColor(baseSkyR, baseSkyG, baseSkyB, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 1. Sky Scatter Pass (no depth write)
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(this.skyProg);
+    gl.uniformMatrix3fv(gl.getUniformLocation(this.skyProg, 'uInvRot'), false, invRot);
+    gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uSunDirAlt'), sunDir.x, sunDir.y, sunDir.z, p.sunAltDeg);
+    gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uMoonDirAlt'), moonDir.x, moonDir.y, moonDir.z, p.moonAltDeg);
+    gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uBaseSkyMoonIllum'), baseSkyR, baseSkyG, baseSkyB, p.moonIllum);
+    gl.uniform1i(gl.getUniformLocation(this.skyProg, 'uProjMode'), activeProj);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uStereoScale'), stereoScale);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uTanHalfFov'), tanHalfFov);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uAspect'), aspect);
+    gl.bindVertexArray(this.quadVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // 2. Stars Pass (additive blending, no depth write)
+    if (this.starCount > 0 && dayK < 0.85) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.starProg);
+      const eqToHor = buildEquatorialToHorizontalMat3(p.lstDeg, p.latDeg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.starProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.starProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uAspect'), aspect);
+      const effectiveNelm = p.nelmLimit - dayK * 5.0 - twiK * 2.2;
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uNelmLimit'), effectiveNelm);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uClarity'), p.clarity * (1 - dayK));
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uSkyRadius'), 80000);
+      gl.uniform1f(gl.getUniformLocation(this.starProg, 'uDpr'), this.dpr);
+      gl.bindVertexArray(this.starVao);
+      gl.drawArrays(gl.POINTS, 0, this.starCount);
+    }
+
+    // 3. Moon Disc Pass (alpha blend)
+    if (p.moonAltDeg > -5) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.moonProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.moonProg, 'uInvRot'), false, invRot);
+      gl.uniform4f(gl.getUniformLocation(this.moonProg, 'uMoonDirRad'), moonDir.x, moonDir.y, moonDir.z, 0.0046);
+      gl.uniform4f(gl.getUniformLocation(this.moonProg, 'uSunDirIllum'), sunDir.x, sunDir.y, sunDir.z, p.moonIllum);
+      gl.uniform1i(gl.getUniformLocation(this.moonProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uTanHalfFov'), tanHalfFov);
+      gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uAlphaScale'), 1.0 - 0.35 * dayK);
+      gl.bindVertexArray(this.quadVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // 4. Grid & Horizon Overlay Lines
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.basicProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.basicProg, 'uView'), false, view);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.basicProg, 'uProj'), false, proj);
+    gl.uniform1i(gl.getUniformLocation(this.basicProg, 'uProjMode'), activeProj);
+    gl.uniform1f(gl.getUniformLocation(this.basicProg, 'uStereoScale'), stereoScale);
+    gl.uniform1f(gl.getUniformLocation(this.basicProg, 'uAspect'), aspect);
+
+    if (p.showGrid && this.gridVertexCount > 0) {
+      gl.bindVertexArray(this.gridVao);
+      gl.drawArrays(gl.LINES, 0, this.gridVertexCount);
+    }
+
+    // 5. 3D DEM Terrain Pass (depth test enabled)
+    if (p.showTerrain && this.terrainIndexCount > 0) {
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.useProgram(this.terrainProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.terrainProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uAspect'), aspect);
+      gl.uniform4f(
+        gl.getUniformLocation(this.terrainProg, 'uSkyColorMinElev'),
+        baseSkyR,
+        baseSkyG,
+        baseSkyB,
+        this.terrainMinElev,
+      );
+      gl.uniform4f(gl.getUniformLocation(this.terrainProg, 'uSunDirAlt'), sunDir.x, sunDir.y, sunDir.z, p.sunAltDeg);
+      gl.uniform4f(gl.getUniformLocation(this.terrainProg, 'uMoonDirAlt'), moonDir.x, moonDir.y, moonDir.z, p.moonAltDeg);
+      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uMaxElev'), this.terrainMaxElev);
+      gl.uniform1f(gl.getUniformLocation(this.terrainProg, 'uMoonIllum'), p.moonIllum);
+      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uShowContours'), p.showContours ? 1 : 0);
+      gl.uniform1i(gl.getUniformLocation(this.terrainProg, 'uEnableFog'), p.enableFog ? 1 : 0);
+      gl.bindVertexArray(this.terrainVao);
+      gl.drawElements(gl.TRIANGLES, this.terrainIndexCount, gl.UNSIGNED_INT, 0);
+      gl.disable(gl.DEPTH_TEST);
+    }
+
+    // 6. Horizon Line & Selected Star Crosshair (drawn after terrain so silhouette/target is crisp)
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.basicProg);
+    if (p.showHorizonLine && this.horizonVertexCount > 0) {
+      gl.bindVertexArray(this.horizonVao);
+      gl.drawArrays(gl.LINES, 0, this.horizonVertexCount);
+    }
+
+    if (p.selectedStarAzAlt) {
+      const { azDeg, altDeg } = p.selectedStarAzAlt;
+      const R = 72000;
+      const d = 1.6;
+      const pL = horizontalToCartesian(azDeg - d, altDeg, R);
+      const pR = horizontalToCartesian(azDeg + d, altDeg, R);
+      const pD = horizontalToCartesian(azDeg, altDeg - d, R);
+      const pU = horizontalToCartesian(azDeg, altDeg + d, R);
+      const cross = new Float32Array([
+        pL.x, pL.y, pL.z, 0.25, 0.95, 0.85, 0.95,
+        pR.x, pR.y, pR.z, 0.25, 0.95, 0.85, 0.95,
+        pD.x, pD.y, pD.z, 0.25, 0.95, 0.85, 0.95,
+        pU.x, pU.y, pU.z, 0.25, 0.95, 0.85, 0.95,
+      ]);
+      gl.bindVertexArray(this.markerVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.markerVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, cross, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.LINES, 0, 4);
+    }
+
+    gl.bindVertexArray(null);
+  }
+}

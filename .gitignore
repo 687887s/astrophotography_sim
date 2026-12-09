@@ -5,6 +5,8 @@ dist/
 *.zip
 web/node_modules/
 web/dist/
+web/public/wasm/
+web/public/data/
 
 # Python cache
 __pycache__/

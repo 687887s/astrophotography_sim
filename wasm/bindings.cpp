@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <string>
@@ -50,6 +52,128 @@ val horizon_profile_altitudes_js(const star_core::HorizonProfile& profile) {
         arr.set(i, profile.max_altitude_deg[i]);
     }
     return arr;
+}
+
+/// 從 DEM 網格建置局部 3D 地形網格（右手定則：+X 東, +Y 上, -Z 北）
+val build_dem_mesh_js(
+    const star_core::DemGrid& grid,
+    const star_core::GeoLocation& obs,
+    double eye_height_m,
+    int stride) {
+    val result = val::object();
+    if (grid.width < 2 || grid.height < 2 || grid.elevations_m.empty()) {
+        result.set("vertexCount", 0);
+        return result;
+    }
+
+    const int step = std::max(1, stride);
+    const int cols = (grid.width - 1) / step + 1;
+    const int rows = (grid.height - 1) / step + 1;
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    constexpr double kMetersPerDegLat = 111320.0;
+    const double meters_per_deg_lon = kMetersPerDegLat * std::cos(obs.latitude_deg * kDegToRad);
+    const double obs_eye_elev = obs.elevation_m + eye_height_m;
+    constexpr double kCurvRefrFactor = (1.0 - 0.13) / (2.0 * 6371000.0);
+
+    std::vector<float> pos_elev(static_cast<std::size_t>(rows) * cols * 4, 0.0f);
+    std::vector<float> normals(static_cast<std::size_t>(rows) * cols * 3, 0.0f);
+    double min_elev = 1e9;
+    double max_elev = -1e9;
+
+    for (int r = 0; r < rows; ++r) {
+        const int gr = std::min(r * step, grid.height - 1);
+        const double lat = grid.origin_lat_deg + static_cast<double>(gr) * grid.cell_size_lat_deg;
+        const float z = static_cast<float>(-(lat - obs.latitude_deg) * kMetersPerDegLat);
+        for (int c = 0; c < cols; ++c) {
+            const int gc = std::min(c * step, grid.width - 1);
+            const double lon = grid.origin_lon_deg + static_cast<double>(gc) * grid.cell_size_lon_deg;
+            const float x = static_cast<float>((lon - obs.longitude_deg) * meters_per_deg_lon);
+
+            float e = grid.elevations_m[static_cast<std::size_t>(gr) * grid.width + gc];
+            if (e <= grid.nodata_value + 1.0f || !std::isfinite(e)) {
+                e = 0.0f;
+            }
+            min_elev = std::min(min_elev, static_cast<double>(e));
+            max_elev = std::max(max_elev, static_cast<double>(e));
+
+            const double d2 = static_cast<double>(x) * x + static_cast<double>(z) * z;
+            const float y = static_cast<float>((static_cast<double>(e) - obs_eye_elev) - d2 * kCurvRefrFactor);
+
+            const std::size_t idx = (static_cast<std::size_t>(r) * cols + c) * 4;
+            pos_elev[idx + 0] = x;
+            pos_elev[idx + 1] = y;
+            pos_elev[idx + 2] = z;
+            pos_elev[idx + 3] = e;
+        }
+    }
+
+    // 計算頂點法線
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const int c0 = std::max(0, c - 1);
+            const int c1 = std::min(cols - 1, c + 1);
+            const int r0 = std::max(0, r - 1);
+            const int r1 = std::min(rows - 1, r + 1);
+
+            const std::size_t iL = (static_cast<std::size_t>(r) * cols + c0) * 4;
+            const std::size_t iR = (static_cast<std::size_t>(r) * cols + c1) * 4;
+            const std::size_t iD = (static_cast<std::size_t>(r0) * cols + c) * 4;
+            const std::size_t iU = (static_cast<std::size_t>(r1) * cols + c) * 4;
+
+            const float dx_x = pos_elev[iR + 0] - pos_elev[iL + 0];
+            const float dx_y = pos_elev[iR + 1] - pos_elev[iL + 1];
+            const float dx_z = pos_elev[iR + 2] - pos_elev[iL + 2];
+
+            const float dz_x = pos_elev[iU + 0] - pos_elev[iD + 0];
+            const float dz_y = pos_elev[iU + 1] - pos_elev[iD + 1];
+            const float dz_z = pos_elev[iU + 2] - pos_elev[iD + 2];
+
+            // cross(dz, dx) 確保法線朝 +Y
+            float nx = dz_y * dx_z - dz_z * dx_y;
+            float ny = dz_z * dx_x - dz_x * dx_z;
+            float nz = dz_x * dx_y - dz_y * dx_x;
+            const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 1e-6f) {
+                nx /= len;
+                ny /= len;
+                nz /= len;
+            } else {
+                nx = 0.0f;
+                ny = 1.0f;
+                nz = 0.0f;
+            }
+
+            const std::size_t nidx = (static_cast<std::size_t>(r) * cols + c) * 3;
+            normals[nidx + 0] = nx;
+            normals[nidx + 1] = ny;
+            normals[nidx + 2] = nz;
+        }
+    }
+
+    std::vector<std::uint32_t> indices;
+    indices.reserve(static_cast<std::size_t>(rows - 1) * (cols - 1) * 6);
+    for (int r = 0; r < rows - 1; ++r) {
+        for (int c = 0; c < cols - 1; ++c) {
+            const std::uint32_t i00 = static_cast<std::uint32_t>(r * cols + c);
+            const std::uint32_t i10 = i00 + 1;
+            const std::uint32_t i01 = static_cast<std::uint32_t>((r + 1) * cols + c);
+            const std::uint32_t i11 = i01 + 1;
+            indices.push_back(i00);
+            indices.push_back(i10);
+            indices.push_back(i11);
+            indices.push_back(i00);
+            indices.push_back(i11);
+            indices.push_back(i01);
+        }
+    }
+
+    result.set("vertexCount", rows * cols);
+    result.set("minElev", min_elev);
+    result.set("maxElev", max_elev);
+    result.set("posElev", val::global("Float32Array").new_(typed_memory_view(pos_elev.size(), pos_elev.data())));
+    result.set("normals", val::global("Float32Array").new_(typed_memory_view(normals.size(), normals.data())));
+    result.set("indices", val::global("Uint32Array").new_(typed_memory_view(indices.size(), indices.data())));
+    return result;
 }
 
 /// 取得精簡亮星目錄（供前端驗證與基本繪製）
@@ -146,6 +270,7 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
     function("compute_horizon_profile", &star_core::compute_horizon_profile);
     function("query_horizon_altitude", &star_core::query_horizon_altitude);
     function("horizon_profile_altitudes", &horizon_profile_altitudes_js);
+    function("build_dem_mesh", &build_dem_mesh_js);
 
     // --- weather_types ---
     enum_<star_core::WeatherSourceMode>("WeatherSourceMode")

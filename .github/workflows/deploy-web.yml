@@ -1,4 +1,4 @@
-name: Build & Deploy Web (Wasm)
+name: Build & Deploy Web (Wasm + Vite)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   id-token: write
 
 jobs:
-  build-wasm-and-web:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout web branch
@@ -23,14 +23,45 @@ jobs:
         with:
           version: latest
 
-      - name: Configure & Build star_core_wasm
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build star_core_wasm
         run: |
           emcmake cmake -B build-wasm \
             -DSTAR_BUILD_DESKTOP=OFF \
             -DSTAR_BUILD_TESTS=OFF \
             -DSTAR_BUILD_WASM=ON
           cmake --build build-wasm
+          mkdir -p web/public/wasm web/public/data
+          cp build-wasm/wasm/star_core.mjs build-wasm/wasm/star_core.wasm web/public/wasm/
+          cp data/stars_hyg.bin data/dso_openngc.bin data/satellites_gp.bin \
+             data/hehuanshan.bin data/hehuanshan.json \
+             data/atacama.bin data/atacama.json \
+             data/tekapo.bin data/tekapo.json web/public/data/
 
-      - name: Verify Wasm artifacts
+      - name: Build web frontend
+        working-directory: web
         run: |
-          ls -lh build-wasm/wasm/star_core.mjs build-wasm/wasm/star_core.wasm
+          npm ci
+          npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
