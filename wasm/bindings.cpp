@@ -134,10 +134,10 @@ val build_dem_mesh_js(
             const float dz_y = pos_elev[iU + 1] - pos_elev[iD + 1];
             const float dz_z = pos_elev[iU + 2] - pos_elev[iD + 2];
 
-            // cross(dz, dx) 確保法線朝 +Y
-            float nx = dz_y * dx_z - dz_z * dx_y;
-            float ny = dz_z * dx_x - dz_x * dx_z;
-            float nz = dz_x * dx_y - dz_y * dx_x;
+            // cross(dx, dz) 確保法線朝 +Y (dx 為東 +X, dz 為北 -Z)
+            float nx = dx_y * dz_z - dx_z * dz_y;
+            float ny = dx_z * dz_x - dx_x * dz_z;
+            float nz = dx_x * dz_y - dx_y * dz_x;
             const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
             if (len > 1e-6f) {
                 nx /= len;

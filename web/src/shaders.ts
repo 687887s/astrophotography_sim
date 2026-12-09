@@ -110,6 +110,11 @@ void main() {
     vec3 mapped = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     sky = mix(sky, mapped, 0.65);
 
+    // 地平線下方混合為遠方大地底色，避免 DEM 邊界外透出藍天
+    float below_hor = smoothstep(0.005, -0.06, d_world.y);
+    vec3 ground_bg = mix(vec3(0.015, 0.018, 0.024), vec3(0.16, 0.20, 0.24), day_k);
+    sky = mix(sky, ground_bg, below_hor);
+
     FragColor = vec4(sky, 1.0);
 }
 `;
@@ -596,9 +601,9 @@ void main() {
     float slope = 1.0 - clamp(n.y, 0.0, 1.0);
     float elev_t = clamp((vElev - uSkyColorMinElev.w) / max(1.0, uMaxElev - uSkyColorMinElev.w), 0.0, 1.0);
 
-    vec3 low_col = vec3(0.08, 0.12, 0.09);
-    vec3 mid_col = vec3(0.18, 0.19, 0.16);
-    vec3 ridge_col = vec3(0.32, 0.30, 0.28);
+    vec3 low_col = vec3(0.11, 0.17, 0.12);
+    vec3 mid_col = vec3(0.22, 0.24, 0.19);
+    vec3 ridge_col = vec3(0.38, 0.36, 0.33);
     vec3 albedo = mix(low_col, mid_col, smoothstep(0.05, 0.55, elev_t));
     albedo = mix(albedo, ridge_col, smoothstep(0.55, 0.95, elev_t) * (0.4 + 0.6 * slope));
 
@@ -607,10 +612,11 @@ void main() {
 
     float ndl_sun = max(0.0, dot(n, normalize(uSunDirAlt.xyz)));
     float ndl_moon = max(0.0, dot(n, normalize(uMoonDirAlt.xyz)));
+    float hemi = 0.5 + 0.5 * n.y;
 
-    vec3 ambient = vec3(0.025, 0.032, 0.048) + vec3(0.12, 0.14, 0.18) * sun_k;
-    vec3 sun_light = vec3(1.0, 0.92, 0.80) * ndl_sun * sun_k * 0.95;
-    vec3 moon_light = vec3(0.45, 0.55, 0.78) * ndl_moon * moon_k * 0.32;
+    vec3 ambient = vec3(0.035, 0.045, 0.065) + vec3(0.22, 0.26, 0.34) * sun_k * hemi;
+    vec3 sun_light = vec3(1.0, 0.94, 0.84) * ndl_sun * sun_k * 1.15;
+    vec3 moon_light = vec3(0.45, 0.55, 0.78) * ndl_moon * moon_k * 0.38;
 
     vec3 lit = albedo * (ambient + sun_light + moon_light);
 

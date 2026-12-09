@@ -193,7 +193,7 @@ export class WebGLSkyRenderer {
       makeLookAt(origin, { x: 0, y: 0, z: 1 }, { x: 0, y: -1, z: 0 }),  // +Z
       makeLookAt(origin, { x: 0, y: 0, z: -1 }, { x: 0, y: -1, z: 0 }), // -Z
     ];
-    this.terrainCubeProj = makePerspective(90, 1, 5.0, 200000.0);
+    this.terrainCubeProj = makePerspective(90, 1, 1.0, 200000.0);
 
     // Fullscreen quad
     this.quadVao = gl.createVertexArray()!;
@@ -403,7 +403,7 @@ export class WebGLSkyRenderer {
 
     const lookDir = horizontalToCartesian(p.yawDeg, p.pitchDeg, 1);
     const view = makeLookAt({ x: 0, y: 0, z: 0 }, lookDir, { x: 0, y: 1, z: 0 });
-    const proj = makePerspective(p.fovDeg, aspect, 5.0, 200000.0);
+    const proj = makePerspective(p.fovDeg, aspect, 1.0, 200000.0);
 
     // InvRot columns = world basis in camera space transposed (c0=right, c1=up, c2=back)
     const invRot = new Float32Array([
