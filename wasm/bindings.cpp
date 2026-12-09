@@ -60,60 +60,101 @@ void set_horizon_profile_altitudes_js(star_core::HorizonProfile& profile, double
     profile.max_altitude_deg = vecFromJSArray<double>(float64_array);
 }
 
-/// 從 DEM 網格建置局部 3D 地形網格（右手定則：+X 東, +Y 上, -Z 北）
+/// 從 DEM 網格建置局部 3D 地形網格（完全對齊 desktop/terrain_surface.cpp 非線性網格與法線邏輯，+ 120km 外圍裙邊）
 val build_dem_mesh_js(
     const star_core::DemGrid& grid,
     const star_core::GeoLocation& obs,
     double eye_height_m,
-    int stride) {
+    int /*stride*/) {
     val result = val::object();
     if (grid.width < 2 || grid.height < 2 || grid.elevations_m.empty()) {
         result.set("vertexCount", 0);
         return result;
     }
 
-    const int step = std::max(1, stride);
-    const int cols = (grid.width - 1) / step + 1;
-    const int rows = (grid.height - 1) / step + 1;
-    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
-    constexpr double kMetersPerDegLat = 111320.0;
-    const double meters_per_deg_lon = kMetersPerDegLat * std::cos(obs.latitude_deg * kDegToRad);
-    const double obs_eye_elev = obs.elevation_m + eye_height_m;
-    constexpr double kCurvRefrFactor = (1.0 - 0.13) / (2.0 * 6371000.0);
+    constexpr double kEarthRadiusM = 6371000.0;
+    constexpr double kRefractionCoeff = 0.13;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDegToRad = kPi / 180.0;
+    constexpr double kRadToDeg = 180.0 / kPi;
+    const double cos_obs_lat = std::max(0.05, std::cos(obs.latitude_deg * kDegToRad));
 
+    double ground_elev = obs.elevation_m;
+    double dem_h = 0.0;
+    if (star_core::sample_dem_elevation(grid, obs.latitude_deg, obs.longitude_deg, dem_h)) {
+        ground_elev = std::max(ground_elev, dem_h);
+    }
+    const double obs_elev = ground_elev + eye_height_m;
+    const double curv_factor = 1.0 - kRefractionCoeff;
+
+    const double dem_min_lat = grid.origin_lat_deg;
+    const double dem_max_lat = grid.origin_lat_deg + (grid.height - 1) * grid.cell_size_lat_deg;
+    const double dem_min_lon = grid.origin_lon_deg;
+    const double dem_max_lon = grid.origin_lon_deg + (grid.width - 1) * grid.cell_size_lon_deg;
+    const double extent_north_m = std::max(500.0, (dem_max_lat - obs.latitude_deg) * kDegToRad * kEarthRadiusM - 50.0);
+    const double extent_south_m = std::max(500.0, (obs.latitude_deg - dem_min_lat) * kDegToRad * kEarthRadiusM - 50.0);
+    const double extent_east_m = std::max(500.0, (dem_max_lon - obs.longitude_deg) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
+    const double extent_west_m = std::max(500.0, (obs.longitude_deg - dem_min_lon) * kDegToRad * kEarthRadiusM * cos_obs_lat - 50.0);
+
+    const int half_n = 120;
+    const int n = half_n * 2 + 1;
+    const double linear_span = 600.0;
+    auto map_axis = [linear_span](double u, double pos_ext, double neg_ext) -> double {
+        const double ext = (u >= 0.0) ? pos_ext : neg_ext;
+        const double lin = std::min(linear_span, ext * 0.25);
+        const double cub = std::max(0.0, ext - lin);
+        return lin * u + cub * (u * u * u);
+    };
+
+    std::vector<double> axis_x(static_cast<std::size_t>(n));
+    std::vector<double> axis_north(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const double u = static_cast<double>(i - half_n) / static_cast<double>(half_n);
+        axis_x[static_cast<std::size_t>(i)] = map_axis(u, extent_east_m, extent_west_m);
+        axis_north[static_cast<std::size_t>(i)] = map_axis(u, extent_north_m, extent_south_m);
+    }
+
+    const int rows = n;
+    const int cols = n;
     std::vector<float> pos_elev(static_cast<std::size_t>(rows) * cols * 4, 0.0f);
     std::vector<float> normals(static_cast<std::size_t>(rows) * cols * 3, 0.0f);
     double min_elev = 1e9;
     double max_elev = -1e9;
 
     for (int r = 0; r < rows; ++r) {
-        const int gr = std::min(r * step, grid.height - 1);
-        const double lat = grid.origin_lat_deg + static_cast<double>(gr) * grid.cell_size_lat_deg;
-        const float z = static_cast<float>(-(lat - obs.latitude_deg) * kMetersPerDegLat);
+        const double d_north = axis_north[static_cast<std::size_t>(r)];
+        const double z = -d_north;
+        const double lat = obs.latitude_deg + (d_north / kEarthRadiusM) * kRadToDeg;
         for (int c = 0; c < cols; ++c) {
-            const int gc = std::min(c * step, grid.width - 1);
-            const double lon = grid.origin_lon_deg + static_cast<double>(gc) * grid.cell_size_lon_deg;
-            const float x = static_cast<float>((lon - obs.longitude_deg) * meters_per_deg_lon);
+            const double x = axis_x[static_cast<std::size_t>(c)];
+            const double lon = obs.longitude_deg + (x / (kEarthRadiusM * cos_obs_lat)) * kRadToDeg;
 
-            float e = grid.elevations_m[static_cast<std::size_t>(gr) * grid.width + gc];
-            if (e <= grid.nodata_value + 1.0f || !std::isfinite(e)) {
-                e = 0.0f;
+            double h_m = ground_elev;
+            if (star_core::sample_dem_elevation(grid, lat, lon, h_m)) {
+                min_elev = std::min(min_elev, h_m);
+                max_elev = std::max(max_elev, h_m);
+            } else {
+                h_m = ground_elev;
             }
-            min_elev = std::min(min_elev, static_cast<double>(e));
-            max_elev = std::max(max_elev, static_cast<double>(e));
-
-            const double d2 = static_cast<double>(x) * x + static_cast<double>(z) * z;
-            const float y = static_cast<float>((static_cast<double>(e) - obs_eye_elev) - d2 * kCurvRefrFactor);
+            const double d2 = x * x + z * z;
+            const double y = (h_m - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM);
 
             const std::size_t idx = (static_cast<std::size_t>(r) * cols + c) * 4;
-            pos_elev[idx + 0] = x;
-            pos_elev[idx + 1] = y;
-            pos_elev[idx + 2] = z;
-            pos_elev[idx + 3] = e;
+            pos_elev[idx + 0] = static_cast<float>(x);
+            pos_elev[idx + 1] = static_cast<float>(y);
+            pos_elev[idx + 2] = static_cast<float>(z);
+            pos_elev[idx + 3] = static_cast<float>(h_m);
         }
     }
 
-    // 計算頂點法線
+    if (min_elev > max_elev) {
+        min_elev = 0.0;
+        max_elev = 1000.0;
+    } else {
+        max_elev = std::max(min_elev + 50.0, max_elev);
+    }
+
+    // 計算頂點法線（對齊 desktop/terrain_surface.cpp: cross(tz, tx) 且保證 y >= 0）
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             const int c0 = std::max(0, c - 1);
@@ -126,18 +167,17 @@ val build_dem_mesh_js(
             const std::size_t iD = (static_cast<std::size_t>(r0) * cols + c) * 4;
             const std::size_t iU = (static_cast<std::size_t>(r1) * cols + c) * 4;
 
-            const float dx_x = pos_elev[iR + 0] - pos_elev[iL + 0];
-            const float dx_y = pos_elev[iR + 1] - pos_elev[iL + 1];
-            const float dx_z = pos_elev[iR + 2] - pos_elev[iL + 2];
+            const float tx_x = pos_elev[iR + 0] - pos_elev[iL + 0];
+            const float tx_y = pos_elev[iR + 1] - pos_elev[iL + 1];
+            const float tx_z = pos_elev[iR + 2] - pos_elev[iL + 2];
 
-            const float dz_x = pos_elev[iU + 0] - pos_elev[iD + 0];
-            const float dz_y = pos_elev[iU + 1] - pos_elev[iD + 1];
-            const float dz_z = pos_elev[iU + 2] - pos_elev[iD + 2];
+            const float tz_x = pos_elev[iU + 0] - pos_elev[iD + 0];
+            const float tz_y = pos_elev[iU + 1] - pos_elev[iD + 1];
+            const float tz_z = pos_elev[iU + 2] - pos_elev[iD + 2];
 
-            // cross(dx, dz) 確保法線朝 +Y (dx 為東 +X, dz 為北 -Z)
-            float nx = dx_y * dz_z - dx_z * dz_y;
-            float ny = dx_z * dz_x - dx_x * dz_z;
-            float nz = dx_x * dz_y - dx_y * dz_x;
+            float nx = tz_y * tx_z - tz_z * tx_y;
+            float ny = tz_z * tx_x - tz_x * tx_z;
+            float nz = tz_x * tx_y - tz_y * tx_x;
             const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
             if (len > 1e-6f) {
                 nx /= len;
@@ -147,6 +187,11 @@ val build_dem_mesh_js(
                 nx = 0.0f;
                 ny = 1.0f;
                 nz = 0.0f;
+            }
+            if (ny < 0.0f) {
+                nx = -nx;
+                ny = -ny;
+                nz = -nz;
             }
 
             const std::size_t nidx = (static_cast<std::size_t>(r) * cols + c) * 3;
@@ -166,8 +211,8 @@ val build_dem_mesh_js(
             const std::uint32_t i11 = i01 + 1;
             indices.push_back(i00);
             indices.push_back(i10);
-            indices.push_back(i11);
-            indices.push_back(i00);
+            indices.push_back(i01);
+            indices.push_back(i10);
             indices.push_back(i11);
             indices.push_back(i01);
         }
@@ -192,7 +237,7 @@ val build_dem_mesh_js(
         const float sx = (bx / len) * 120000.0f;
         const float sz = (bz / len) * 120000.0f;
         const double d2 = static_cast<double>(sx) * sx + static_cast<double>(sz) * sz;
-        const float sy = static_cast<float>((static_cast<double>(be) - obs_eye_elev) - d2 * kCurvRefrFactor);
+        const float sy = static_cast<float>((static_cast<double>(be) - obs_elev) - curv_factor * d2 / (2.0 * kEarthRadiusM));
 
         pos_elev.push_back(sx);
         pos_elev.push_back(sy);

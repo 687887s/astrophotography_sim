@@ -110,11 +110,6 @@ void main() {
     vec3 mapped = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     sky = mix(sky, mapped, 0.65);
 
-    // 地平線下方混合為遠方大地底色，避免 DEM 邊界外透出藍天
-    float below_hor = smoothstep(0.005, -0.06, d_world.y);
-    vec3 ground_bg = mix(vec3(0.015, 0.018, 0.024), vec3(0.16, 0.20, 0.24), day_k);
-    sky = mix(sky, ground_bg, below_hor);
-
     FragColor = vec4(sky, 1.0);
 }
 `;
@@ -598,41 +593,57 @@ void main() {
     if (vClipZ < 0.0) discard;
 
     vec3 n = normalize(vNormal);
-    float slope = 1.0 - clamp(n.y, 0.0, 1.0);
-    float elev_t = clamp((vElev - uSkyColorMinElev.w) / max(1.0, uMaxElev - uSkyColorMinElev.w), 0.0, 1.0);
+    vec3 sun_d = normalize(uSunDirAlt.xyz);
+    vec3 moon_d = normalize(uMoonDirAlt.xyz);
+    float sun_alt = uSunDirAlt.w;
+    float moon_alt = uMoonDirAlt.w;
 
-    vec3 low_col = vec3(0.11, 0.17, 0.12);
-    vec3 mid_col = vec3(0.22, 0.24, 0.19);
-    vec3 ridge_col = vec3(0.38, 0.36, 0.33);
-    vec3 albedo = mix(low_col, mid_col, smoothstep(0.05, 0.55, elev_t));
-    albedo = mix(albedo, ridge_col, smoothstep(0.55, 0.95, elev_t) * (0.4 + 0.6 * slope));
+    float sun_vis = smoothstep(-4.0, 12.0, sun_alt);
+    float twi_k = smoothstep(-16.0, -1.0, sun_alt) * (1.0 - sun_vis);
+    float golden = smoothstep(18.0, 0.0, sun_alt) * smoothstep(-5.0, 3.0, sun_alt);
+    float moon_vis = smoothstep(-2.0, 16.0, moon_alt) * uMoonIllum * (1.0 - sun_vis * 0.85);
 
-    float sun_k = smoothstep(-4.0, 18.0, uSunDirAlt.w);
-    float moon_k = smoothstep(-2.0, 22.0, uMoonDirAlt.w) * uMoonIllum * (1.0 - sun_k);
+    float ndl_sun = max(0.0, dot(n, sun_d));
+    float ndl_moon = max(0.0, dot(n, moon_d));
 
-    float ndl_sun = max(0.0, dot(n, normalize(uSunDirAlt.xyz)));
-    float ndl_moon = max(0.0, dot(n, normalize(uMoonDirAlt.xyz)));
-    float hemi = 0.5 + 0.5 * n.y;
+    vec3 sun_col = mix(vec3(1.0, 0.98, 0.93), vec3(1.0, 0.56, 0.28), golden) * (1.15 * sun_vis);
+    vec3 moon_col = vec3(0.32, 0.42, 0.62) * (0.28 + 0.72 * moon_vis) * moon_vis;
+    float slope_ao = mix(0.58, 1.0, clamp(n.y, 0.0, 1.0));
+    float ridge_warm = golden * pow(ndl_sun, 1.4) * smoothstep(0.0, 0.45, 1.0 - clamp(n.y, 0.0, 1.0));
+    vec3 ambient_col = (mix(vec3(0.06, 0.08, 0.13), vec3(0.16, 0.22, 0.34), twi_k)
+                     + vec3(0.24, 0.32, 0.44) * sun_vis
+                     + vec3(0.05, 0.07, 0.11) * moon_vis) * slope_ao;
+    vec3 lighting = ambient_col + sun_col * ndl_sun + vec3(0.35, 0.14, 0.04) * ridge_warm + moon_col * ndl_moon;
 
-    vec3 ambient = vec3(0.035, 0.045, 0.065) + vec3(0.22, 0.26, 0.34) * sun_k * hemi;
-    vec3 sun_light = vec3(1.0, 0.94, 0.84) * ndl_sun * sun_k * 1.15;
-    vec3 moon_light = vec3(0.45, 0.55, 0.78) * ndl_moon * moon_k * 0.38;
+    float span = max(50.0, uMaxElev - uSkyColorMinElev.w);
+    float ht = clamp((vElev - uSkyColorMinElev.w) / span, 0.0, 1.0);
 
-    vec3 lit = albedo * (ambient + sun_light + moon_light);
+    vec3 base_col;
+    if (vElev <= 1.0) {
+        base_col = vec3(0.04, 0.09, 0.16);
+    } else if (ht < 0.5) {
+        base_col = mix(vec3(0.08, 0.17, 0.14), vec3(0.20, 0.31, 0.23), ht * 2.0);
+    } else {
+        base_col = mix(vec3(0.20, 0.31, 0.23), vec3(0.45, 0.48, 0.54), (ht - 0.5) * 2.0);
+    }
+
+    vec3 out_col = base_col * lighting;
 
     if (uShowContours == 1) {
-        float c100 = abs(fract(vElev / 100.0) - 0.5);
-        float line = 1.0 - smoothstep(0.0, 0.035, c100);
-        lit = mix(lit, vec3(0.28, 0.55, 0.45), line * 0.35);
+        float c_val = abs(fract(vElev / 200.0) - 0.5);
+        float c_line = 1.0 - smoothstep(0.0, 0.04, c_val);
+        out_col = mix(out_col, out_col * 1.35 + vec3(0.05), c_line * 0.45);
     }
 
     if (uEnableFog == 1) {
-        float dist = length(vWorldPos);
-        float fog_t = 1.0 - exp(-dist / 28000.0);
-        lit = mix(lit, uSkyColorMinElev.rgb, clamp(fog_t * 0.82, 0.0, 0.88));
+        float dist = length(vWorldPos.xz);
+        float fog = clamp(1.0 - exp(-max(0.0, dist - 2500.0) / 11000.0), 0.0, 0.96);
+        out_col = mix(out_col, uSkyColorMinElev.rgb, fog);
     }
 
-    lit = pow(max(lit, vec3(0.0)), vec3(1.0 / 2.2));
-    FragColor = vec4(lit, 1.0);
+    vec3 mapped_col = clamp((out_col * (2.51 * out_col + 0.03)) / (out_col * (2.43 * out_col + 0.59) + 0.14), 0.0, 1.0);
+    out_col = mix(out_col, mapped_col, 0.45);
+
+    FragColor = vec4(out_col, 1.0);
 }
 `;
