@@ -157,7 +157,7 @@ val build_dem_mesh_js(
     }
 
     std::vector<std::uint32_t> indices;
-    indices.reserve(static_cast<std::size_t>(rows - 1) * (cols - 1) * 6);
+    indices.reserve(static_cast<std::size_t>(rows - 1) * (cols - 1) * 6 + static_cast<std::size_t>(rows + cols) * 12);
     for (int r = 0; r < rows - 1; ++r) {
         for (int c = 0; c < cols - 1; ++c) {
             const std::uint32_t i00 = static_cast<std::uint32_t>(r * cols + c);
@@ -173,7 +173,50 @@ val build_dem_mesh_js(
         }
     }
 
-    result.set("vertexCount", rows * cols);
+    // 延伸 120 km 外圍大地裙邊，消除 DEM 圖磚邊界矩形缺口
+    std::vector<std::uint32_t> border_inner;
+    border_inner.reserve(static_cast<std::size_t>(2 * (rows + cols) - 4));
+    for (int c = 0; c < cols; ++c) border_inner.push_back(static_cast<std::uint32_t>(c));
+    for (int r = 1; r < rows - 1; ++r) border_inner.push_back(static_cast<std::uint32_t>(r * cols + (cols - 1)));
+    for (int c = cols - 1; c >= 0; --c) border_inner.push_back(static_cast<std::uint32_t>((rows - 1) * cols + c));
+    for (int r = rows - 2; r >= 1; --r) border_inner.push_back(static_cast<std::uint32_t>(r * cols));
+
+    const std::uint32_t base_v = static_cast<std::uint32_t>(rows * cols);
+    const std::size_t b_cnt = border_inner.size();
+    for (std::size_t i = 0; i < b_cnt; ++i) {
+        const std::uint32_t bi = border_inner[i];
+        const float bx = pos_elev[static_cast<std::size_t>(bi) * 4 + 0];
+        const float bz = pos_elev[static_cast<std::size_t>(bi) * 4 + 2];
+        const float be = pos_elev[static_cast<std::size_t>(bi) * 4 + 3];
+        const float len = std::max(1.0f, std::sqrt(bx * bx + bz * bz));
+        const float sx = (bx / len) * 120000.0f;
+        const float sz = (bz / len) * 120000.0f;
+        const double d2 = static_cast<double>(sx) * sx + static_cast<double>(sz) * sz;
+        const float sy = static_cast<float>((static_cast<double>(be) - obs_eye_elev) - d2 * kCurvRefrFactor);
+
+        pos_elev.push_back(sx);
+        pos_elev.push_back(sy);
+        pos_elev.push_back(sz);
+        pos_elev.push_back(be);
+        normals.push_back(0.0f);
+        normals.push_back(1.0f);
+        normals.push_back(0.0f);
+    }
+    for (std::size_t i = 0; i < b_cnt; ++i) {
+        const std::size_t next = (i + 1) % b_cnt;
+        const std::uint32_t i0 = border_inner[i];
+        const std::uint32_t i1 = border_inner[next];
+        const std::uint32_t o0 = base_v + static_cast<std::uint32_t>(i);
+        const std::uint32_t o1 = base_v + static_cast<std::uint32_t>(next);
+        indices.push_back(i0);
+        indices.push_back(o0);
+        indices.push_back(o1);
+        indices.push_back(i0);
+        indices.push_back(o1);
+        indices.push_back(i1);
+    }
+
+    result.set("vertexCount", static_cast<int>(base_v + b_cnt));
     result.set("minElev", min_elev);
     result.set("maxElev", max_elev);
     result.set("posElev", val::global("Float32Array").new_(typed_memory_view(pos_elev.size(), pos_elev.data())));

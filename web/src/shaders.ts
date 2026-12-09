@@ -632,6 +632,7 @@ void main() {
         lit = mix(lit, uSkyColorMinElev.rgb, clamp(fog_t * 0.82, 0.0, 0.88));
     }
 
+    lit = pow(max(lit, vec3(0.0)), vec3(1.0 / 2.2));
     FragColor = vec4(lit, 1.0);
 }
 `;
