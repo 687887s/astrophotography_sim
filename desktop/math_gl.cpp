@@ -204,7 +204,7 @@ std::filesystem::path find_project_root() {
     namespace fs = std::filesystem;
     fs::path cur = fs::current_path();
     for (int i = 0; i < 4; ++i) {
-        if (fs::exists(cur / "scripts" / "dem_to_bin.py")) {
+        if (fs::exists(cur / "data")) {
             return cur;
         }
         if (!cur.has_parent_path()) {

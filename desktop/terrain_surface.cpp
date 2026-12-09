@@ -253,98 +253,28 @@ void DemDownloader::start(double lat, double lon, double radius_km, int source_m
     }
 
     worker = std::thread([this, lat, lon, radius_km, source_mode, name, out_dir]() {
-        if (source_mode == 0) {
-            std::string sync_log;
-            const bool ok = sync_dem_terrarium_native(
-                lat, lon, radius_km, 11, out_dir, name,
-                [this](float pct, const std::string& msg) {
-                    progress = std::max(progress.load(), pct / 100.0f);
-                    std::lock_guard<std::mutex> lk(mtx);
-                    log_text += msg + "\n";
-                    if (log_text.size() > 8192) {
-                        log_text.erase(0, log_text.size() - 8192);
-                    }
-                },
-                sync_log);
-            {
+        const int zoom = (source_mode <= 0) ? 11 : ((source_mode == 1) ? 12 : 13);
+        std::string sync_log;
+        const bool ok = sync_dem_terrarium_native(
+            lat, lon, radius_km, zoom, out_dir, name,
+            [this](float pct, const std::string& msg) {
+                progress = std::max(progress.load(), pct / 100.0f);
                 std::lock_guard<std::mutex> lk(mtx);
-                log_text += sync_log;
+                log_text += msg + "\n";
                 if (log_text.size() > 8192) {
                     log_text.erase(0, log_text.size() - 8192);
                 }
-            }
-            if (ok) progress = 1.0f;
-            succeeded = ok;
-            completed = true;
-            running = false;
-            return;
-        }
-        std::string py_exe = "python";
-        if (source_mode >= 3 && std::filesystem::exists("C:/Users/nianz/micromamba/envs/pygmt2025/python.exe")) {
-            py_exe = "C:\\Users\\nianz\\micromamba\\envs\\pygmt2025\\python.exe";
-        } else if (std::filesystem::exists("C:/Users/nianz/micromamba/python.exe")) {
-            py_exe = "C:\\Users\\nianz\\micromamba\\python.exe";
-        }
-
-        const std::string script_path = (project_root / "scripts" / "dem_to_bin.py").string();
-        const char* src_flag = (source_mode == 0) ? "--source terrarium" :
-                               (source_mode == 1) ? "--source copernicus --res 90" :
-                               (source_mode == 2) ? "--source copernicus --res 30" :
-                               (source_mode == 3) ? "--source pygmt --res 90" :
-                                                    "--source pygmt --res 30";
-
-        char inner_cmd[1536];
-        std::snprintf(
-            inner_cmd, sizeof(inner_cmd),
-            "\"%s\" -u \"%s\" --fetch-global %s --ascii --lat %.6f --lon %.6f --radius-km %.2f --out \"%s\" --name \"%s\"",
-            py_exe.c_str(), script_path.c_str(), src_flag, lat, lon, radius_km, out_dir.string().c_str(), name.c_str());
-
-        std::string full_cmd;
-#ifdef _WIN32
-        full_cmd = std::string("\"set PYTHONIOENCODING=utf-8 && ") + inner_cmd + " 2>&1\"";
-        FILE* pipe = _popen(full_cmd.c_str(), "r");
-#else
-        full_cmd = std::string("PYTHONIOENCODING=utf-8 ") + inner_cmd + " 2>&1";
-        FILE* pipe = popen(full_cmd.c_str(), "r");
-#endif
-        if (!pipe) {
+            },
+            sync_log);
+        {
             std::lock_guard<std::mutex> lk(mtx);
-            log_text += "Failed to launch Python process.\n";
-            succeeded = false;
-            completed = true;
-            running = false;
-            return;
-        }
-
-        char line[512];
-        while (std::fgets(line, sizeof(line), pipe) != nullptr) {
-            const float parsed = parse_percent_from_line(line);
-            if (parsed >= 0.0f) {
-                progress = parsed;
-            } else if (std::strstr(line, "Fetching") || std::strstr(line, "Tile")) {
-                progress = std::max(progress.load(), 0.25f);
-            } else if (std::strstr(line, "Resampl") || std::strstr(line, "Export") || std::strstr(line, "Saved")) {
-                progress = std::max(progress.load(), 0.90f);
-            }
-            std::lock_guard<std::mutex> lk(mtx);
-            log_text += line;
+            log_text += sync_log;
             if (log_text.size() > 8192) {
                 log_text.erase(0, log_text.size() - 8192);
             }
         }
-
-#ifdef _WIN32
-        const int rc = _pclose(pipe);
-#else
-        const int rc = pclose(pipe);
-#endif
-        if (rc != 0) {
-            std::lock_guard<std::mutex> lk(mtx);
-            log_text += "\nProcess exited with code " + std::to_string(rc) + "\n";
-        } else {
-            progress = 1.0f;
-        }
-        succeeded = (rc == 0);
+        if (ok) progress = 1.0f;
+        succeeded = ok;
         completed = true;
         running = false;
     });
@@ -996,65 +926,6 @@ void SurfaceDownloader::start(const std::string& meta_json, double lat, double l
             running = false;
             return;
         }
-        std::string py_exe = "python";
-        if (std::filesystem::exists("C:/Users/nianz/micromamba/python.exe")) {
-            py_exe = "C:\\Users\\nianz\\micromamba\\python.exe";
-        }
-        const std::string script_path = (project_root / "scripts" / "fetch_surface.py").string();
-        char inner_cmd[1536];
-        if (!meta_json.empty() && std::filesystem::exists(meta_json)) {
-            std::snprintf(inner_cmd, sizeof(inner_cmd),
-                "\"%s\" -u \"%s\" --ascii --meta \"%s\" --obs-lat %.6f --obs-lon %.6f",
-                py_exe.c_str(), script_path.c_str(), meta_json.c_str(), lat, lon);
-        } else {
-            std::snprintf(inner_cmd, sizeof(inner_cmd),
-                "\"%s\" -u \"%s\" --ascii --lat %.6f --lon %.6f --out \"%s\" --name \"%s\"",
-                py_exe.c_str(), script_path.c_str(), lat, lon, out_dir.string().c_str(), name.c_str());
-        }
-        std::string full_cmd;
-#ifdef _WIN32
-        full_cmd = std::string("\"set PYTHONIOENCODING=utf-8 && ") + inner_cmd + " 2>&1\"";
-        FILE* pipe = _popen(full_cmd.c_str(), "r");
-#else
-        full_cmd = std::string("PYTHONIOENCODING=utf-8 ") + inner_cmd + " 2>&1";
-        FILE* pipe = popen(full_cmd.c_str(), "r");
-#endif
-        if (!pipe) {
-            std::lock_guard<std::mutex> lk(mtx);
-            log_text += "Failed to launch Python process.\n";
-            succeeded = false;
-            completed = true;
-            running = false;
-            return;
-        }
-        char line[512];
-        while (fgets(line, sizeof(line), pipe) != nullptr) {
-            if (std::strstr(line, "WorldCover")) {
-                progress = std::max(progress.load(), 0.35f);
-            } else if (std::strstr(line, "OpenFreeMap") || std::strstr(line, "OpenStreetMap")) {
-                progress = std::max(progress.load(), 0.65f);
-            } else if (std::strstr(line, "MVT parsed") || std::strstr(line, "OSM parsed")) {
-                progress = std::max(progress.load(), 0.88f);
-            } else if (std::strstr(line, "Saved")) {
-                progress = 1.0f;
-            }
-            std::lock_guard<std::mutex> lk(mtx);
-            log_text += line;
-        }
-#ifdef _WIN32
-        const int rc = _pclose(pipe);
-#else
-        const int rc = pclose(pipe);
-#endif
-        if (rc != 0) {
-            std::lock_guard<std::mutex> lk(mtx);
-            log_text += "\nProcess exited with code " + std::to_string(rc) + "\n";
-        } else {
-            progress = 1.0f;
-        }
-        succeeded = (rc == 0);
-        completed = true;
-        running = false;
     });
 }
 

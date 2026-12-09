@@ -1678,12 +1678,11 @@ void render_ui_panels(UiRenderContext& ctx) {
         ImGui::InputDouble("裁切半徑 (km)", &state.dl_radius_km, 1.0, 5.0, "%.1f");
         state.dl_radius_km = std::clamp(state.dl_radius_km, 2.0, 100.0);
         const char* res_items[] = {
-            "Terrarium ~75m (極速 ~200KB)",
-            "Copernicus 90m (~3MB)",
-            "Copernicus 30m (~30MB)",
-            "PyGMT Earth Relief 90m + 水文遮罩 (pygmt2025)",
-            "PyGMT Earth Relief 30m + 水文遮罩 (pygmt2025)"};
-        ImGui::Combo("資料源 / 解析度", &state.dl_res_idx, res_items, 5);
+            "Terrarium ~75m (Zoom 11 / 極速)",
+            "Terrarium ~38m (Zoom 12 / 高清)",
+            "Terrarium ~19m (Zoom 13 / 超高精細)"};
+        state.dl_res_idx = std::clamp(state.dl_res_idx, 0, 2);
+        ImGui::Combo("資料源 / 解析度", &state.dl_res_idx, res_items, 3);
         ImGui::InputText("輸出檔名", state.dl_name_buf, sizeof(state.dl_name_buf));
 
         const bool is_running = ctx.downloader.running.load();
