@@ -4,6 +4,15 @@ export interface DemWorkerRequest {
   requestId: number;
   baseUrl: string;
   bytes: Uint8Array;
+  customGrid?: {
+    width: number;
+    height: number;
+    originLatDeg: number;
+    originLonDeg: number;
+    cellSizeLatDeg: number;
+    cellSizeLonDeg: number;
+    elevations: Float32Array;
+  };
   latDeg: number;
   lonDeg: number;
   defaultElevM: number;
@@ -49,11 +58,24 @@ function getCore(baseUrl: string): Promise<StarCoreModule> {
 }
 
 self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
-  const { requestId, baseUrl, bytes, latDeg, lonDeg, defaultElevM, seaLevelMode, clampAboveDem } = e.data;
+  const { requestId, baseUrl, bytes, customGrid, latDeg, lonDeg, defaultElevM, seaLevelMode, clampAboveDem } = e.data;
   try {
     const core = await getCore(baseUrl);
     const grid = new core.DemGrid();
-    const ok = seaLevelMode ? false : core.load_dem_from_uint8_array(bytes, grid);
+    const ok = seaLevelMode
+      ? false
+      : customGrid
+        ? core.load_dem_from_float32_array(
+            customGrid.width,
+            customGrid.height,
+            customGrid.originLatDeg,
+            customGrid.originLonDeg,
+            customGrid.cellSizeLatDeg,
+            customGrid.cellSizeLonDeg,
+            customGrid.elevations,
+            grid,
+          )
+        : core.load_dem_from_uint8_array(bytes, grid);
     if (!seaLevelMode && !ok) {
       grid.delete();
       const resp: DemWorkerResponse = {

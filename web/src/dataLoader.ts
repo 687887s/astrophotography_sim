@@ -1,4 +1,4 @@
-import type { WeatherForecast } from './starCore';
+import type { MonthlyClimateStats, WeatherForecast } from './starCore';
 import { bvToRgb } from './math3d';
 
 export interface PresetLocation {
@@ -146,6 +146,8 @@ export interface DsoEntry {
   decDeg: number;
   mag: number;
   sizeArcmin: number;
+  minAxArcmin: number;
+  posAngDeg: number;
   ux: number;
   uy: number;
   uz: number;
@@ -190,6 +192,9 @@ export function parseDsoBinary(arrayBuffer: ArrayBuffer): DsoCatalogGpuData {
     const decDeg = view.getFloat32(base + 84, true);
     let mag = view.getFloat32(base + 88, true);
     const sizeArcmin = view.getFloat32(base + 92, true);
+    const rawMinAx = isV2 ? view.getFloat32(base + 96, true) : sizeArcmin * 0.65;
+    const minAxArcmin = rawMinAx > 0 ? rawMinAx : sizeArcmin * 0.72;
+    const posAngDeg = isV2 ? view.getFloat32(base + 100, true) : 0;
     if ((mag > 20 || mag < -5) && sizeArcmin >= 12) {
       mag = Math.max(4.5, Math.min(11.5, 11.5 - 2.2 * Math.log2(sizeArcmin / 12)));
     }
@@ -209,6 +214,8 @@ export function parseDsoBinary(arrayBuffer: ArrayBuffer): DsoCatalogGpuData {
       decDeg,
       mag,
       sizeArcmin,
+      minAxArcmin,
+      posAngDeg,
       ux: cosDec * Math.cos(raRad),
       uy: cosDec * Math.sin(raRad),
       uz: Math.sin(decRad),
@@ -351,4 +358,156 @@ export async function fetchWeatherOpenMeteo(
     });
   }
   return { hourly };
+}
+
+export async function fetchMonthlyClimateStats(
+  latDeg: number,
+  lonDeg: number,
+): Promise<MonthlyClimateStats[]> {
+  const end = new Date();
+  end.setUTCDate(end.getUTCDate() - 5);
+  const start = new Date(end);
+  start.setUTCFullYear(start.getUTCFullYear() - 3);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const url =
+    `https://archive-api.open-meteo.com/v1/archive?latitude=${latDeg.toFixed(4)}&longitude=${lonDeg.toFixed(4)}` +
+    `&start_date=${fmt(start)}&end_date=${fmt(end)}` +
+    `&daily=cloud_cover_mean,temperature_2m_mean,relative_humidity_2m_mean&timezone=UTC`;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Archive HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    daily?: {
+      time: string[];
+      cloud_cover_mean: Array<number | null>;
+      temperature_2m_mean: Array<number | null>;
+      relative_humidity_2m_mean: Array<number | null>;
+    };
+  };
+  const d = data.daily;
+  if (!d || !d.time) return [];
+
+  const buckets = Array.from({ length: 12 }, () => ({
+    cnt: 0,
+    cloudSum: 0,
+    clearCnt: 0,
+    humSum: 0,
+    tempSum: 0,
+  }));
+  for (let i = 0; i < d.time.length; i++) {
+    const m = Number(d.time[i].slice(5, 7)) - 1;
+    const c = d.cloud_cover_mean[i];
+    if (m < 0 || m >= 12 || c === null || c === undefined) continue;
+    const b = buckets[m];
+    b.cnt++;
+    b.cloudSum += c;
+    if (c < 30) b.clearCnt++;
+    b.humSum += d.relative_humidity_2m_mean[i] ?? 70;
+    b.tempSum += d.temperature_2m_mean[i] ?? 12;
+  }
+
+  return buckets.map((b, idx) => ({
+    month: idx + 1,
+    avg_night_cloud_pct: b.cnt > 0 ? b.cloudSum / b.cnt : 50,
+    clear_night_prob_pct: b.cnt > 0 ? (b.clearCnt / b.cnt) * 100 : 50,
+    avg_humidity_pct: b.cnt > 0 ? b.humSum / b.cnt : 70,
+    avg_temp_c: b.cnt > 0 ? b.tempSum / b.cnt : 12,
+  }));
+}
+
+export interface TerrariumDemResult {
+  width: number;
+  height: number;
+  originLatDeg: number;
+  originLonDeg: number;
+  cellSizeLatDeg: number;
+  cellSizeLonDeg: number;
+  elevations: Float32Array;
+}
+
+export async function fetchTerrariumDem(
+  centerLatDeg: number,
+  centerLonDeg: number,
+  radiusKm = 18,
+  zoom = 11,
+): Promise<TerrariumDemResult> {
+  const nTiles = 1 << zoom;
+  const latToTileY = (lat: number) => {
+    const r = (lat * Math.PI) / 180;
+    return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * nTiles;
+  };
+  const lonToTileX = (lon: number) => ((lon + 180) / 360) * nTiles;
+  const tileXToLon = (x: number) => (x / nTiles) * 360 - 180;
+  const tileYToLat = (y: number) => {
+    const n = Math.PI - (2 * Math.PI * y) / nTiles;
+    return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  };
+
+  const dLat = radiusKm / 111.32;
+  const dLon = radiusKm / (111.32 * Math.max(0.1, Math.cos((centerLatDeg * Math.PI) / 180)));
+  const xMin = Math.floor(lonToTileX(centerLonDeg - dLon));
+  const xMax = Math.floor(lonToTileX(centerLonDeg + dLon));
+  const yMin = Math.floor(latToTileY(centerLatDeg + dLat));
+  const yMax = Math.floor(latToTileY(centerLatDeg - dLat));
+
+  const txCnt = Math.max(1, xMax - xMin + 1);
+  const tyCnt = Math.max(1, yMax - yMin + 1);
+  const TILE_PX = 256;
+  const step = Math.max(1, Math.ceil((Math.max(txCnt, tyCnt) * TILE_PX) / 320));
+  const subW = Math.floor(TILE_PX / step);
+  const width = txCnt * subW;
+  const height = tyCnt * subW;
+  const elevations = new Float32Array(width * height);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = TILE_PX;
+  canvas.height = TILE_PX;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+
+  const jobs: Array<Promise<void>> = [];
+  for (let ty = yMin; ty <= yMax; ty++) {
+    for (let tx = xMin; tx <= xMax; tx++) {
+      const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+      const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${wrappedX}/${ty}.png`;
+      jobs.push(
+        fetch(url)
+          .then((r) => {
+            if (!r.ok) throw new Error(`Terrarium HTTP ${r.status}`);
+            return r.blob();
+          })
+          .then((blob) => createImageBitmap(blob))
+          .then((bmp) => {
+            ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            const img = ctx.getImageData(0, 0, TILE_PX, TILE_PX).data;
+            const ox = (tx - xMin) * subW;
+            // SDEM is South-to-North (row 0 = south), tile Y is North-to-South
+            const oy = (yMax - ty) * subW;
+            for (let py = 0; py < subW; py++) {
+              const srcY = Math.min(TILE_PX - 1, (subW - 1 - py) * step);
+              for (let px = 0; px < subW; px++) {
+                const srcX = Math.min(TILE_PX - 1, px * step);
+                const pIdx = (srcY * TILE_PX + srcX) * 4;
+                const elev = img[pIdx] * 256 + img[pIdx + 1] + img[pIdx + 2] / 256 - 32768;
+                elevations[(oy + py) * width + (ox + px)] = elev;
+              }
+            }
+          }),
+      );
+    }
+  }
+  await Promise.all(jobs);
+
+  const originLonDeg = tileXToLon(xMin);
+  const maxLonDeg = tileXToLon(xMax + 1);
+  const originLatDeg = tileYToLat(yMax + 1);
+  const maxLatDeg = tileYToLat(yMin);
+  return {
+    width,
+    height,
+    originLatDeg,
+    originLonDeg,
+    cellSizeLatDeg: (maxLatDeg - originLatDeg) / Math.max(1, height - 1),
+    cellSizeLonDeg: (maxLonDeg - originLonDeg) / Math.max(1, width - 1),
+    elevations,
+  };
 }

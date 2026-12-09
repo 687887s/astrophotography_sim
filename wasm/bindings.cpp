@@ -36,6 +36,28 @@ bool load_dem_from_uint8_array(const val& uint8_array, star_core::DemGrid& out_g
     return star_core::load_dem_binary(mem_path, out_grid);
 }
 
+/// 直接從 JS Float32Array 建立 DemGrid（供瀏覽器解碼 Terrarium 圖磚後寫入）
+bool load_dem_from_float32_array(
+    int width,
+    int height,
+    double origin_lat_deg,
+    double origin_lon_deg,
+    double cell_size_lat_deg,
+    double cell_size_lon_deg,
+    const val& float32_array,
+    star_core::DemGrid& out_grid) {
+    if (width < 2 || height < 2) return false;
+    out_grid.width = width;
+    out_grid.height = height;
+    out_grid.origin_lat_deg = origin_lat_deg;
+    out_grid.origin_lon_deg = origin_lon_deg;
+    out_grid.cell_size_lat_deg = cell_size_lat_deg;
+    out_grid.cell_size_lon_deg = cell_size_lon_deg;
+    out_grid.nodata_value = -9999.0f;
+    out_grid.elevations_m = vecFromJSArray<float>(float32_array);
+    return out_grid.elevations_m.size() == static_cast<std::size_t>(width) * height;
+}
+
 /// 查詢指定經緯度之 DEM 海拔（回傳物件：{ ok, elevation_m }）
 val sample_dem_elevation_js(const star_core::DemGrid& grid, double lat_deg, double lon_deg) {
     double elev_m = 0.0;
@@ -358,28 +380,49 @@ val scan_multi_night_windows_js(
     return arr;
 }
 
-/// 計算太陽系行星位置（完全對齊 desktop/catalog_ephemeris.cpp）
-val compute_solar_system_bodies_js(double jd) {
+/// 計算太陽系行星與主要衛星位置（完全對齊 desktop/catalog_ephemeris.cpp）
+val compute_solar_system_bodies_js(double jd, bool include_moons) {
     constexpr double kPi = 3.14159265358979323846;
     constexpr double kDegToRad = kPi / 180.0;
+    constexpr double kTwoPi = 2.0 * kPi;
     struct PlanetElem {
         const char* id;
         const char* name;
         double a, da, e, de, I, dI, L, dL, wbar, dwbar, node, dnode;
         float H_mag, r, g, b;
+        double radius_km;
+        double pole_ra_deg;
+        double pole_dec_deg;
+        float oblateness;
         bool has_rings;
+    };
+    struct MoonElem {
+        const char* id;
+        const char* name;
+        double a_km, period_d, ecc, inc_deg, node_deg, argp_deg, m0_deg;
+        float mag, r, g, b;
     };
     static const PlanetElem kEarth = {
         "Earth", "Earth", 1.00000261, 0.00000562, 0.01671123, -0.00004392, -0.00001531, -0.01294668,
-        100.46457166, 35999.37244981, 102.93768193, 0.32327364, 0.0, 0.0, 0.0f, 1, 1, 1, false};
+        100.46457166, 35999.37244981, 102.93768193, 0.32327364, 0.0, 0.0, 0.0f, 1, 1, 1, 6378.1, 0, 90, 0.00335f, false};
     static const PlanetElem kPlanets[] = {
-        {"Mercury", "Mercury (水星)", 0.38709927, 0.00000037, 0.20563593, 0.00001906, 7.00497902, -0.00594749, 252.25032350, 149472.67411175, 77.45779628, 0.16047689, 48.33076593, -0.12534081, -0.42f, 0.78f, 0.75f, 0.72f, false},
-        {"Venus",   "Venus (金星)",   0.72333566, 0.00000390, 0.00677672, -0.00004107, 3.39467605, -0.00078890, 181.97909950, 58517.81538729, 131.60246718, 0.00268329, 76.67984255, -0.27769418, -4.40f, 1.00f, 0.96f, 0.84f, false},
-        {"Mars",    "Mars (火星)",    1.52371034, 0.00001847, 0.09339410, 0.00007882, 1.84969142, -0.00813131, -4.55343205, 19140.30268499, -23.94362959, 0.44441088, 49.55953891, -0.29257343, -1.52f, 1.00f, 0.56f, 0.36f, false},
-        {"Jupiter", "Jupiter (木星)", 5.20288700, -0.00011607, 0.04838624, -0.00013253, 1.30439695, -0.00183714, 34.39644051, 3034.74612775, 14.72847983, 0.21252668, 100.47390909, 0.20469106, -9.40f, 0.96f, 0.88f, 0.72f, false},
-        {"Saturn",  "Saturn (土星)",  9.53667594, -0.00125060, 0.05386179, -0.00050991, 2.48599187, 0.00193609, 49.95424423, 1222.49362201, 92.59887831, -0.41897216, 113.66242448, -0.28867794, -8.88f, 0.95f, 0.84f, 0.60f, true},
-        {"Uranus",  "Uranus (天王星)", 19.18916464, -0.00196176, 0.04725744, -0.00004397, 0.77263783, -0.00242939, 313.23810451, 428.48202785, 170.95427630, 0.40805281, 74.01692503, 0.04240589, -7.19f, 0.65f, 0.92f, 0.95f, false},
-        {"Neptune", "Neptune (海王星)", 30.06992276, 0.00026291, 0.00859048, 0.00005105, 1.77004347, 0.00035372, -55.12002969, 218.45945325, 44.96476227, -0.32241464, 131.78422574, -0.00508664, -6.87f, 0.42f, 0.64f, 1.00f, false},
+        {"Mercury", "Mercury (水星)", 0.38709927, 0.00000037, 0.20563593, 0.00001906, 7.00497902, -0.00594749, 252.25032350, 149472.67411175, 77.45779628, 0.16047689, 48.33076593, -0.12534081, -0.42f, 0.78f, 0.75f, 0.72f, 2439.7, 281.01, 61.45, 0.0f, false},
+        {"Venus",   "Venus (金星)",   0.72333566, 0.00000390, 0.00677672, -0.00004107, 3.39467605, -0.00078890, 181.97909950, 58517.81538729, 131.60246718, 0.00268329, 76.67984255, -0.27769418, -4.40f, 1.00f, 0.96f, 0.84f, 6051.8, 272.76, 67.16, 0.0f, false},
+        {"Mars",    "Mars (火星)",    1.52371034, 0.00001847, 0.09339410, 0.00007882, 1.84969142, -0.00813131, -4.55343205, 19140.30268499, -23.94362959, 0.44441088, 49.55953891, -0.29257343, -1.52f, 1.00f, 0.56f, 0.36f, 3396.2, 317.681, 52.887, 0.0059f, false},
+        {"Jupiter", "Jupiter (木星)", 5.20288700, -0.00011607, 0.04838624, -0.00013253, 1.30439695, -0.00183714, 34.39644051, 3034.74612775, 14.72847983, 0.21252668, 100.47390909, 0.20469106, -9.40f, 0.96f, 0.88f, 0.72f, 71492.0, 268.057, 64.495, 0.0649f, false},
+        {"Saturn",  "Saturn (土星)",  9.53667594, -0.00125060, 0.05386179, -0.00050991, 2.48599187, 0.00193609, 49.95424423, 1222.49362201, 92.59887831, -0.41897216, 113.66242448, -0.28867794, -8.88f, 0.95f, 0.84f, 0.60f, 60268.0, 40.589, 83.537, 0.0980f, true},
+        {"Uranus",  "Uranus (天王星)", 19.18916464, -0.00196176, 0.04725744, -0.00004397, 0.77263783, -0.00242939, 313.23810451, 428.48202785, 170.95427630, 0.40805281, 74.01692503, 0.04240589, -7.19f, 0.65f, 0.92f, 0.95f, 25559.0, 257.311, -15.175, 0.0229f, false},
+        {"Neptune", "Neptune (海王星)", 30.06992276, 0.00026291, 0.00859048, 0.00005105, 1.77004347, 0.00035372, -55.12002969, 218.45945325, 44.96476227, -0.32241464, 131.78422574, -0.00508664, -6.87f, 0.42f, 0.64f, 1.00f, 24764.0, 299.360, 43.460, 0.0171f, false},
+    };
+    static const MoonElem kJupMoons[] = {
+        {"Io",       "Io (木衛一)",        421700.0,  1.769138, 0.0041, 0.050,  43.9,  84.1, 106.1, 5.0f, 1.00f, 0.90f, 0.55f},
+        {"Europa",   "Europa (木衛二)",    671034.0,  3.551181, 0.0094, 0.470, 219.1,  88.9, 171.0, 5.3f, 0.94f, 0.95f, 0.98f},
+        {"Ganymede", "Ganymede (木衛三)", 1070412.0,  7.154553, 0.0013, 0.204,  63.6, 192.4, 317.5, 4.6f, 0.92f, 0.89f, 0.80f},
+        {"Callisto", "Callisto (木衛四)", 1882709.0, 16.689018, 0.0074, 0.192, 298.8,  52.6, 181.4, 5.7f, 0.82f, 0.80f, 0.76f},
+    };
+    static const MoonElem kSatMoons[] = {
+        {"Titan", "Titan (土衛六)", 1221870.0, 15.945421, 0.0288, 0.348, 28.1, 180.5, 163.3, 8.3f, 0.98f, 0.78f, 0.45f},
+        {"Rhea",  "Rhea (土衛五)",   527108.0,  4.518212, 0.0013, 0.345, 351.0, 241.0, 235.0, 9.7f, 0.92f, 0.90f, 0.86f},
     };
     auto helio = [kPi, kDegToRad](const PlanetElem& el, double T, double& xe, double& ye, double& ze, double& r_au) {
         const double a = el.a + el.da * T;
@@ -410,6 +453,51 @@ val compute_solar_system_bodies_js(double jd) {
     const double ce = std::cos(23.43928 * kDegToRad), se = std::sin(23.43928 * kDegToRad);
     val arr = val::array();
     int idx = 0;
+
+    auto emit_moon_group = [&](double xeq, double yeq, double zeq, double dist_au, double pole_ra, double pole_dec, const MoonElem* ms, std::size_t cnt) {
+        constexpr double kAuKm = 149597870.7;
+        const double dt_days = (jd - 2451545.0) - (dist_au * 499.00478) / 86400.0;
+        const double a0 = pole_ra * kDegToRad, d0 = pole_dec * kDegToRad;
+        const double nx = std::cos(d0) * std::cos(a0), ny = std::cos(d0) * std::sin(a0), nz = std::sin(d0);
+        const double ux = -std::sin(a0), uy = std::cos(a0);
+        const double vx = -nz * uy, vy = nz * ux, vz = nx * uy - ny * ux;
+        for (std::size_t i = 0; i < cnt; ++i) {
+            const auto& m = ms[i];
+            double M = std::fmod(m.m0_deg * kDegToRad + (kTwoPi / m.period_d) * dt_days, kTwoPi);
+            if (M < 0.0) M += kTwoPi;
+            double E = M + m.ecc * std::sin(M);
+            for (int it = 0; it < 4; ++it) E -= (E - m.ecc * std::sin(E) - M) / (1.0 - m.ecc * std::cos(E));
+            const double xp = m.a_km * (std::cos(E) - m.ecc);
+            const double yp = m.a_km * std::sqrt(std::max(0.0, 1.0 - m.ecc * m.ecc)) * std::sin(E);
+            const double cw = std::cos(m.argp_deg * kDegToRad), sw = std::sin(m.argp_deg * kDegToRad);
+            const double co = std::cos(m.node_deg * kDegToRad), so = std::sin(m.node_deg * kDegToRad);
+            const double ci = std::cos(m.inc_deg * kDegToRad), si = std::sin(m.inc_deg * kDegToRad);
+            const double px_l = (cw * co - sw * so * ci) * xp + (-sw * co - cw * so * ci) * yp;
+            const double py_l = (cw * so + sw * co * ci) * xp + (-sw * so + cw * co * ci) * yp;
+            const double pz_l = (sw * si) * xp + (cw * si) * yp;
+            const double mx = xeq + (px_l * ux + py_l * vx + pz_l * nx) / kAuKm;
+            const double my = yeq + (px_l * uy + py_l * vy + pz_l * ny) / kAuKm;
+            const double mz = zeq + (py_l * vz + pz_l * nz) / kAuKm;
+            double m_ra = std::atan2(my, mx) * (12.0 / kPi);
+            if (m_ra < 0.0) m_ra += 24.0;
+            const double m_dec = std::clamp(std::atan2(mz, std::sqrt(mx * mx + my * my)) * (180.0 / kPi), -89.9, 89.9);
+            val mi = val::object();
+            mi.set("id", std::string(m.id));
+            mi.set("name", std::string(m.name));
+            mi.set("type", std::string("Moon"));
+            mi.set("ra_hours", m_ra);
+            mi.set("dec_deg", m_dec);
+            mi.set("dist_au", std::sqrt(mx * mx + my * my + mz * mz));
+            mi.set("mag", m.mag);
+            mi.set("r", m.r);
+            mi.set("g", m.g);
+            mi.set("b", m.b);
+            mi.set("radius_km", 1800.0);
+            mi.set("has_rings", false);
+            arr.set(idx++, mi);
+        }
+    };
+
     for (const auto& p : kPlanets) {
         double px = 0, py = 0, pz = 0, pr = 1.0;
         helio(p, T, px, py, pz, pr);
@@ -426,6 +514,7 @@ val compute_solar_system_bodies_js(double jd) {
         val item = val::object();
         item.set("id", std::string(p.id));
         item.set("name", std::string(p.name));
+        item.set("type", std::string("Planet"));
         item.set("ra_hours", ra_h);
         item.set("dec_deg", dec_d);
         item.set("dist_au", dist);
@@ -433,8 +522,17 @@ val compute_solar_system_bodies_js(double jd) {
         item.set("r", p.r);
         item.set("g", p.g);
         item.set("b", p.b);
+        item.set("radius_km", p.radius_km);
         item.set("has_rings", p.has_rings);
         arr.set(idx++, item);
+
+        if (include_moons) {
+            if (std::strcmp(p.id, "Jupiter") == 0) {
+                emit_moon_group(xeq, yeq, zeq, dist, p.pole_ra_deg, p.pole_dec_deg, kJupMoons, 4);
+            } else if (std::strcmp(p.id, "Saturn") == 0) {
+                emit_moon_group(xeq, yeq, zeq, dist, p.pole_ra_deg, p.pole_dec_deg, kSatMoons, 2);
+            }
+        }
     }
     return arr;
 }
@@ -620,6 +718,7 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
         .property("azimuth_step_deg", &star_core::HorizonProfile::azimuth_step_deg);
 
     function("load_dem_from_uint8_array", &load_dem_from_uint8_array);
+    function("load_dem_from_float32_array", &load_dem_from_float32_array);
     function("sample_dem_elevation", &sample_dem_elevation_js);
     function("compute_horizon_profile", &star_core::compute_horizon_profile);
     function("query_horizon_altitude", &star_core::query_horizon_altitude);

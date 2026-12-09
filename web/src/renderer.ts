@@ -135,6 +135,10 @@ export class WebGLSkyRenderer {
   private readonly trailVbo: WebGLBuffer;
   private trailVertexCount = 0;
 
+  private readonly overlayVao: WebGLVertexArrayObject;
+  private readonly overlayVbo: WebGLBuffer;
+  private overlayVertexCount = 0;
+
   private readonly gridVao: WebGLVertexArrayObject;
   private gridVertexCount = 0;
 
@@ -303,6 +307,16 @@ export class WebGLSkyRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
 
+    // Dynamic overlay lines VAO (DSO ellipses, moon orbit, planet disks/rings)
+    this.overlayVao = gl.createVertexArray()!;
+    this.overlayVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.overlayVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 7 * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
+
     // Az/Alt Grid VAO
     this.gridVao = gl.createVertexArray()!;
     this.buildAzAltGrid();
@@ -434,6 +448,13 @@ export class WebGLSkyRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.trailVbo);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
     this.trailVertexCount = verts.length / 7;
+  }
+
+  uploadOverlayLines(verts: Float32Array): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    this.overlayVertexCount = verts.length / 7;
   }
 
   uploadStars(buffer: Float32Array, count: number): void {
@@ -806,6 +827,11 @@ export class WebGLSkyRenderer {
     if (this.trailVertexCount > 0) {
       gl.bindVertexArray(this.trailVao);
       gl.drawArrays(gl.LINES, 0, this.trailVertexCount);
+    }
+
+    if (this.overlayVertexCount > 0) {
+      gl.bindVertexArray(this.overlayVao);
+      gl.drawArrays(gl.LINES, 0, this.overlayVertexCount);
     }
 
     if (p.selectedStarAzAlt) {

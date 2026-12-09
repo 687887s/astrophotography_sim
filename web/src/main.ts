@@ -1,6 +1,8 @@
 import './style.css';
 import {
+  fetchMonthlyClimateStats,
   fetchStaticBytes,
+  fetchTerrariumDem,
   fetchWeatherOpenMeteo,
   parseDsoBinary,
   parseHygBinary,
@@ -8,12 +10,14 @@ import {
   type DsoCatalogGpuData,
   type HygCatalogGpuData,
   type PresetLocation,
+  type TerrariumDemResult,
 } from './dataLoader';
 import { horizontalToCartesian, makeLookAt, makePerspective } from './math3d';
 import { WebGLSkyRenderer } from './renderer';
 import {
   loadStarCore,
   type HorizonProfileHandle,
+  type MonthlyClimateStats,
   type SatellitePoint,
   type SensorSpec,
   type SolarSystemBody,
@@ -71,9 +75,47 @@ interface AppState {
   cameraPortrait: boolean;
   showStarTrail: boolean;
   trailExposureSec: number;
+  showMoonOrbit: boolean;
+  frameTrackTarget: boolean;
+  frameAnchorAzAlt: { azDeg: number; altDeg: number } | null;
   lockTarget: boolean;
   hideAllUi: boolean;
   selectedTarget: SelectedTarget | null;
+}
+
+const CFG_STORAGE_KEY = 'astrographer_web_cfg_v1';
+
+interface SavedConfig {
+  locId?: string;
+  customLat?: number;
+  customLon?: number;
+  yawDeg?: number;
+  pitchDeg?: number;
+  fovDeg?: number;
+  projMode?: number;
+  nelmLimit?: number;
+  sensorIdx?: number;
+  focalLengthMm?: number;
+  mountMode?: number;
+  showGrid?: boolean;
+  showEqGrid?: boolean;
+  showConstellations?: boolean;
+  showDso?: boolean;
+  showPlanets?: boolean;
+  showSatellites?: boolean;
+  showLabels?: boolean;
+  showClouds?: boolean;
+  showTerrain?: boolean;
+  showMoonOrbit?: boolean;
+}
+
+function loadSavedConfig(): SavedConfig {
+  try {
+    const raw = localStorage.getItem(CFG_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as SavedConfig) : {};
+  } catch {
+    return {};
+  }
 }
 
 function msToUtcDateTime(ms: number): UtcDateTime {
@@ -111,8 +153,14 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('resize', onResize);
   onResize();
 
+  const saved = loadSavedConfig();
   const params = new URLSearchParams(window.location.search);
-  const urlLoc = PRESET_LOCATIONS.find((l) => l.id === params.get('loc')) ?? PRESET_LOCATIONS[0];
+  const urlLocId = params.get('loc') ?? saved.locId;
+  const baseLoc = PRESET_LOCATIONS.find((l) => l.id === urlLocId) ?? PRESET_LOCATIONS[0];
+  const urlLoc: PresetLocation =
+    urlLocId === 'custom' && saved.customLat !== undefined && saved.customLon !== undefined
+      ? { ...baseLoc, id: 'custom', label: '自訂座標', demFile: '', latDeg: saved.customLat, lonDeg: saved.customLon }
+      : { ...baseLoc };
   const parseNum = (k: string, fallback: number) => {
     const v = params.get(k);
     if (v === null) return fallback;
@@ -123,40 +171,74 @@ async function bootstrap(): Promise<void> {
   const state: AppState = {
     location: urlLoc,
     elevM: urlLoc.defaultElevM,
-    yawDeg: parseNum('yaw', 165),
-    pitchDeg: parseNum('pitch', 22),
-    fovDeg: Math.max(12, Math.min(130, parseNum('fov', 75))),
-    projMode: 2,
+    yawDeg: parseNum('yaw', saved.yawDeg ?? 165),
+    pitchDeg: parseNum('pitch', saved.pitchDeg ?? 22),
+    fovDeg: Math.max(12, Math.min(130, parseNum('fov', saved.fovDeg ?? 75))),
+    projMode: saved.projMode ?? 2,
     simUtcMs: parseNum('t', Date.UTC(2026, 6, 15, 14, 30, 0)),
     timeSpeed: 0,
-    nelmLimit: 6.2,
-    showGrid: true,
-    showEqGrid: false,
+    nelmLimit: saved.nelmLimit ?? 6.2,
+    showGrid: saved.showGrid ?? true,
+    showEqGrid: saved.showEqGrid ?? false,
     showHorizonLine: true,
-    showTerrain: true,
+    showTerrain: saved.showTerrain ?? true,
     seaLevelMode: urlLoc.id === 'pacific',
     pureSkyMode: false,
     clampAboveDem: true,
     showContours: false,
     enableFog: true,
-    showConstellations: true,
-    showDso: true,
-    showPlanets: true,
-    showSatellites: true,
-    showLabels: true,
-    showClouds: true,
-    sensorIdx: 0,
-    focalLengthMm: 24,
+    showConstellations: saved.showConstellations ?? true,
+    showDso: saved.showDso ?? true,
+    showPlanets: saved.showPlanets ?? true,
+    showSatellites: saved.showSatellites ?? true,
+    showLabels: saved.showLabels ?? true,
+    showClouds: saved.showClouds ?? true,
+    sensorIdx: saved.sensorIdx ?? 0,
+    focalLengthMm: saved.focalLengthMm ?? 24,
     apertureFStop: 2.8,
-    mountMode: 0,
+    mountMode: saved.mountMode ?? 0,
     showCameraFrame: false,
     showThirdsGrid: true,
     cameraPortrait: false,
     showStarTrail: false,
     trailExposureSec: 600,
+    showMoonOrbit: saved.showMoonOrbit ?? false,
+    frameTrackTarget: false,
+    frameAnchorAzAlt: null,
     lockTarget: false,
     hideAllUi: false,
     selectedTarget: null,
+  };
+
+  const persistConfig = () => {
+    try {
+      const cfg: SavedConfig = {
+        locId: state.location.id,
+        customLat: state.location.latDeg,
+        customLon: state.location.lonDeg,
+        yawDeg: Number(state.yawDeg.toFixed(1)),
+        pitchDeg: Number(state.pitchDeg.toFixed(1)),
+        fovDeg: Math.round(state.fovDeg),
+        projMode: state.projMode,
+        nelmLimit: state.nelmLimit,
+        sensorIdx: state.sensorIdx,
+        focalLengthMm: state.focalLengthMm,
+        mountMode: state.mountMode,
+        showGrid: state.showGrid,
+        showEqGrid: state.showEqGrid,
+        showConstellations: state.showConstellations,
+        showDso: state.showDso,
+        showPlanets: state.showPlanets,
+        showSatellites: state.showSatellites,
+        showLabels: state.showLabels,
+        showClouds: state.showClouds,
+        showTerrain: state.showTerrain,
+        showMoonOrbit: state.showMoonOrbit,
+      };
+      localStorage.setItem(CFG_STORAGE_KEY, JSON.stringify(cfg));
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   uiRoot.innerHTML = `
@@ -189,6 +271,14 @@ async function bootstrap(): Promise<void> {
           <select id="loc-select">
             ${PRESET_LOCATIONS.map((l) => `<option value="${l.id}" ${l.id === state.location.id ? 'selected' : ''}>${l.label}</option>`).join('')}
           </select>
+        </div>
+        <div class="btn-row" style="margin-bottom:6px;">
+          <input type="number" id="lat-input" step="0.001" value="${state.location.latDeg.toFixed(4)}" style="flex:1;" title="緯度" />
+          <input type="number" id="lon-input" step="0.001" value="${state.location.lonDeg.toFixed(4)}" style="flex:1;" title="經度" />
+        </div>
+        <div class="btn-row" style="margin-bottom:6px;">
+          <button class="chip-btn" id="btn-fetch-terrarium">抓取此處 Terrarium DEM</button>
+          <label class="chip-btn" style="text-align:center;cursor:pointer;">匯入 .bin<input type="file" id="dem-file-input" accept=".bin" style="display:none;" /></label>
         </div>
         <label class="check-row"><input type="checkbox" id="chk-clamp" checked /> 貼齊內插地表防穿模</label>
         <label class="check-row"><input type="checkbox" id="chk-puresky" /> 無地景模式（純天球）</label>
@@ -229,16 +319,17 @@ async function bootstrap(): Promise<void> {
 
       <div>
         <div class="section-title">圖層顯示</div>
-        <label class="check-row"><input type="checkbox" id="chk-planets" checked /> 太陽系行星</label>
-        <label class="check-row"><input type="checkbox" id="chk-sats" checked /> 人造衛星軌道</label>
-        <label class="check-row"><input type="checkbox" id="chk-labels" checked /> 天體名稱標籤</label>
-        <label class="check-row"><input type="checkbox" id="chk-const" checked /> 星座連線</label>
-        <label class="check-row"><input type="checkbox" id="chk-dso" checked /> 深空天體標記 (DSO)</label>
-        <label class="check-row"><input type="checkbox" id="chk-clouds" checked /> 即時雲層模擬</label>
-        <label class="check-row"><input type="checkbox" id="chk-terrain" checked /> 3D DEM 地形</label>
+        <label class="check-row"><input type="checkbox" id="chk-planets" ${state.showPlanets ? 'checked' : ''} /> 太陽系行星與主要衛星</label>
+        <label class="check-row"><input type="checkbox" id="chk-sats" ${state.showSatellites ? 'checked' : ''} /> 人造衛星軌道</label>
+        <label class="check-row"><input type="checkbox" id="chk-labels" ${state.showLabels ? 'checked' : ''} /> 天體名稱標籤</label>
+        <label class="check-row"><input type="checkbox" id="chk-const" ${state.showConstellations ? 'checked' : ''} /> 星座連線</label>
+        <label class="check-row"><input type="checkbox" id="chk-dso" ${state.showDso ? 'checked' : ''} /> 深空天體 (DSO + 橢圓框)</label>
+        <label class="check-row"><input type="checkbox" id="chk-moon-orbit" ${state.showMoonOrbit ? 'checked' : ''} /> 月行軌跡弧線 (±12h)</label>
+        <label class="check-row"><input type="checkbox" id="chk-clouds" ${state.showClouds ? 'checked' : ''} /> 即時雲層模擬</label>
+        <label class="check-row"><input type="checkbox" id="chk-terrain" ${state.showTerrain ? 'checked' : ''} /> 3D DEM 地形</label>
         <label class="check-row"><input type="checkbox" id="chk-horizon" checked /> 360° 遮蔽地平線</label>
-        <label class="check-row"><input type="checkbox" id="chk-grid" checked /> 地平網格 (Az/Alt)</label>
-        <label class="check-row"><input type="checkbox" id="chk-eqgrid" /> 赤道網格 (RA/Dec)</label>
+        <label class="check-row"><input type="checkbox" id="chk-grid" ${state.showGrid ? 'checked' : ''} /> 地平網格 (Az/Alt)</label>
+        <label class="check-row"><input type="checkbox" id="chk-eqgrid" ${state.showEqGrid ? 'checked' : ''} /> 赤道網格 (RA/Dec)</label>
         <label class="check-row"><input type="checkbox" id="chk-contours" /> 200m 等高線</label>
         <label class="check-row"><input type="checkbox" id="chk-fog" checked /> 大氣距離霧效</label>
       </div>
@@ -269,6 +360,7 @@ async function bootstrap(): Promise<void> {
           <button class="chip-btn" data-mount="2">赤道儀 EQ</button>
         </div>
         <label class="check-row"><input type="checkbox" id="chk-cam-frame" /> 顯示相機取景框</label>
+        <label class="check-row"><input type="checkbox" id="chk-frame-track" /> 構圖框獨立對準選定目標</label>
         <label class="check-row"><input type="checkbox" id="chk-thirds" checked /> 三分線構圖</label>
         <label class="check-row"><input type="checkbox" id="chk-portrait" /> 直拍構圖</label>
         <label class="check-row"><input type="checkbox" id="chk-trail" /> 固定腳架星軌弧線預覽</label>
@@ -336,6 +428,7 @@ async function bootstrap(): Promise<void> {
   let dsoData: DsoCatalogGpuData | null = null;
   let satBytes: Uint8Array | null = null;
   let hourlyWeather: WeatherForecast[] = [];
+  let monthlyStats: MonthlyClimateStats[] = [];
   let cachedPlanets: SolarSystemBody[] = [];
   let cachedSats: SatellitePoint[] = [];
   let lastEphemUtcMs = -1e15;
@@ -352,10 +445,27 @@ async function bootstrap(): Promise<void> {
   };
   syncTimeInput();
 
-  async function computeDemOnMainThread(loc: PresetLocation, bytes: Uint8Array): Promise<DemWorkerResponse> {
-    const sea = state.seaLevelMode || !loc.demFile;
+  async function computeDemOnMainThread(
+    loc: PresetLocation,
+    bytes: Uint8Array,
+    customGrid?: TerrariumDemResult,
+  ): Promise<DemWorkerResponse> {
+    const sea = state.seaLevelMode || (!loc.demFile && !customGrid && bytes.length === 0);
     const grid = new core.DemGrid();
-    const ok = sea ? false : core.load_dem_from_uint8_array(bytes, grid);
+    const ok = sea
+      ? false
+      : customGrid
+        ? core.load_dem_from_float32_array(
+            customGrid.width,
+            customGrid.height,
+            customGrid.originLatDeg,
+            customGrid.originLonDeg,
+            customGrid.cellSizeLatDeg,
+            customGrid.cellSizeLonDeg,
+            customGrid.elevations,
+            grid,
+          )
+        : core.load_dem_from_uint8_array(bytes, grid);
     if (!sea && !ok) {
       grid.delete();
       return {
@@ -401,10 +511,18 @@ async function bootstrap(): Promise<void> {
     return { requestId: 0, ok: true, elevM, width, height, horizonAltitudes, mesh };
   }
 
-  async function loadLocationDem(loc: PresetLocation): Promise<void> {
-    const sea = state.seaLevelMode || !loc.demFile;
-    locInfo.textContent = sea ? '正在建立太平洋海平面網格...' : `正在背景計算 ${loc.demFile}...`;
-    const bytes = sea ? new Uint8Array(0) : await fetchStaticBytes(`./data/${loc.demFile}`);
+  async function loadLocationDem(
+    loc: PresetLocation,
+    customBytes?: Uint8Array,
+    customGrid?: TerrariumDemResult,
+  ): Promise<void> {
+    const sea = state.seaLevelMode || (!loc.demFile && !customBytes && !customGrid);
+    locInfo.textContent = sea
+      ? '正在建立海平面網格...'
+      : customGrid
+        ? '正在背景計算 Terrarium DEM...'
+        : `正在背景計算 ${loc.demFile || '自訂 DEM'}...`;
+    const bytes = customBytes ?? (sea || customGrid ? new Uint8Array(0) : await fetchStaticBytes(`./data/${loc.demFile}`));
     const reqId = ++demReqSeq;
 
     let workerResult: DemWorkerResponse;
@@ -436,6 +554,7 @@ async function bootstrap(): Promise<void> {
           requestId: reqId,
           baseUrl: document.baseURI,
           bytes,
+          customGrid,
           latDeg: loc.latDeg,
           lonDeg: loc.lonDeg,
           defaultElevM: loc.defaultElevM,
@@ -445,7 +564,7 @@ async function bootstrap(): Promise<void> {
         demWorker.postMessage(req);
       });
     } catch {
-      workerResult = await computeDemOnMainThread(loc, bytes);
+      workerResult = await computeDemOnMainThread(loc, bytes, customGrid);
     }
 
     if (reqId !== demReqSeq) return;
@@ -465,14 +584,20 @@ async function bootstrap(): Promise<void> {
       : `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>` +
         `地面高程：<strong>${state.elevM.toFixed(0)} m</strong>（網格 ${workerResult.width}×${workerResult.height}）`;
 
-    weatherBox.textContent = '查詢 Open-Meteo 即時雲量中...';
-    fetchWeatherOpenMeteo(loc.latDeg, loc.lonDeg, loc.label)
+    weatherBox.textContent = '查詢 Open-Meteo 即時預報與 12 月氣候中...';
+    void fetchWeatherOpenMeteo(loc.latDeg, loc.lonDeg, loc.label)
       .then((res) => {
         hourlyWeather = res.hourly;
       })
       .catch(() => {
         hourlyWeather = [];
-        weatherBox.textContent = '無法連線 Open-Meteo，使用晴空預設值。';
+      });
+    void fetchMonthlyClimateStats(loc.latDeg, loc.lonDeg)
+      .then((stats) => {
+        monthlyStats = stats;
+      })
+      .catch(() => {
+        monthlyStats = [];
       });
   }
 
@@ -559,15 +684,68 @@ async function bootstrap(): Promise<void> {
     toggleBtn.textContent = hidden ? '顯示面板' : '隱藏面板';
   });
 
+  const latInput = document.getElementById('lat-input') as HTMLInputElement;
+  const lonInput = document.getElementById('lon-input') as HTMLInputElement;
+
   (document.getElementById('loc-select') as HTMLSelectElement).addEventListener('change', (e) => {
     const id = (e.target as HTMLSelectElement).value;
     const found = PRESET_LOCATIONS.find((l) => l.id === id);
     if (found) {
-      state.location = found;
+      state.location = { ...found };
       state.seaLevelMode = found.id === 'pacific';
+      latInput.value = found.latDeg.toFixed(4);
+      lonInput.value = found.lonDeg.toFixed(4);
       syncTimeInput();
-      void loadLocationDem(found);
+      persistConfig();
+      void loadLocationDem(state.location);
     }
+  });
+
+  document.getElementById('btn-fetch-terrarium')!.addEventListener('click', () => {
+    const lat = Number(latInput.value);
+    const lon = Number(lonInput.value);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
+      locInfo.textContent = '請輸入有效經緯度（緯度 ±85°, 經度 ±180°）';
+      return;
+    }
+    state.location = {
+      id: 'custom',
+      label: `自訂 (${lat.toFixed(2)}°, ${lon.toFixed(2)}°)`,
+      demFile: '',
+      latDeg: lat,
+      lonDeg: lon,
+      defaultElevM: 0,
+      tzOffsetHours: Math.round(lon / 15),
+      bortle: 3,
+    };
+    state.seaLevelMode = false;
+    syncTimeInput();
+    persistConfig();
+    locInfo.textContent = '正在下載 AWS Terrarium 高程圖磚...';
+    fetchTerrariumDem(lat, lon, 16, 11)
+      .then((gridData) => loadLocationDem(state.location, undefined, gridData))
+      .catch((err) => {
+        locInfo.textContent = `Terrarium 下載失敗: ${err instanceof Error ? err.message : String(err)}`;
+      });
+  });
+
+  (document.getElementById('dem-file-input') as HTMLInputElement).addEventListener('change', (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const lat = Number(latInput.value);
+    const lon = Number(lonInput.value);
+    state.location = {
+      id: 'custom',
+      label: file.name,
+      demFile: '',
+      latDeg: Number.isFinite(lat) ? lat : state.location.latDeg,
+      lonDeg: Number.isFinite(lon) ? lon : state.location.lonDeg,
+      defaultElevM: 0,
+      tzOffsetHours: Math.round((Number.isFinite(lon) ? lon : state.location.lonDeg) / 15),
+      bortle: 3,
+    };
+    state.seaLevelMode = false;
+    void file.arrayBuffer().then((buf) => loadLocationDem(state.location, new Uint8Array(buf)));
   });
 
   (document.getElementById('chk-clamp') as HTMLInputElement).addEventListener('change', (e) => {
@@ -633,6 +811,8 @@ async function bootstrap(): Promise<void> {
       | 'showEqGrid'
       | 'showContours'
       | 'enableFog'
+      | 'showMoonOrbit'
+      | 'frameTrackTarget'
       | 'showCameraFrame'
       | 'showThirdsGrid'
       | 'cameraPortrait'
@@ -642,6 +822,7 @@ async function bootstrap(): Promise<void> {
     const el = document.getElementById(id) as HTMLInputElement;
     el.addEventListener('change', () => {
       state[key] = el.checked;
+      persistConfig();
     });
   };
   bindChk('chk-planets', 'showPlanets');
@@ -649,6 +830,7 @@ async function bootstrap(): Promise<void> {
   bindChk('chk-labels', 'showLabels');
   bindChk('chk-const', 'showConstellations');
   bindChk('chk-dso', 'showDso');
+  bindChk('chk-moon-orbit', 'showMoonOrbit');
   bindChk('chk-clouds', 'showClouds');
   bindChk('chk-terrain', 'showTerrain');
   bindChk('chk-horizon', 'showHorizonLine');
@@ -657,6 +839,7 @@ async function bootstrap(): Promise<void> {
   bindChk('chk-contours', 'showContours');
   bindChk('chk-fog', 'enableFog');
   bindChk('chk-cam-frame', 'showCameraFrame');
+  bindChk('chk-frame-track', 'frameTrackTarget');
   bindChk('chk-thirds', 'showThirdsGrid');
   bindChk('chk-portrait', 'cameraPortrait');
   bindChk('chk-trail', 'showStarTrail');
@@ -900,6 +1083,7 @@ async function bootstrap(): Promise<void> {
       }
       state.selectedTarget = bestTarget;
     }
+    persistConfig();
   });
 
   canvas.addEventListener(
@@ -909,6 +1093,7 @@ async function bootstrap(): Promise<void> {
       state.fovDeg = Math.max(12, Math.min(130, state.fovDeg + e.deltaY * 0.05));
       fovSlider.value = String(Math.round(state.fovDeg));
       fovVal.textContent = `${state.fovDeg.toFixed(0)}°`;
+      persistConfig();
     },
     { passive: false },
   );
@@ -970,7 +1155,7 @@ async function bootstrap(): Promise<void> {
     // Update planets & satellites (~every 2s of sim time or 0.5s real time)
     if (Math.abs(state.simUtcMs - lastEphemUtcMs) > 1000) {
       lastEphemUtcMs = state.simUtcMs;
-      cachedPlanets = core.compute_solar_system_bodies(jd);
+      cachedPlanets = core.compute_solar_system_bodies(jd, true);
       const pBuf = new Float32Array(cachedPlanets.length * 8);
       for (let i = 0; i < cachedPlanets.length; i++) {
         const p = cachedPlanets[i];
@@ -1043,6 +1228,17 @@ async function bootstrap(): Promise<void> {
         weatherMode = core.WeatherSourceMode.ShortTermForecast;
       }
     }
+    if (weatherMode === core.WeatherSourceMode.ManualOrDefault && monthlyStats.length === 12) {
+      const mIdx = Math.max(0, Math.min(11, utc.month - 1));
+      const ms = monthlyStats[mIdx];
+      activeWf.cloud_cover_pct = ms.avg_night_cloud_pct;
+      activeWf.cloud_low_pct = ms.avg_night_cloud_pct * 0.45;
+      activeWf.cloud_mid_pct = ms.avg_night_cloud_pct * 0.35;
+      activeWf.cloud_high_pct = ms.avg_night_cloud_pct * 0.20;
+      activeWf.humidity_pct = ms.avg_humidity_pct;
+      activeWf.temperature_c = ms.avg_temp_c;
+      weatherMode = core.WeatherSourceMode.LongTermClimatology;
+    }
 
     const clarity = core.compute_stargazing_clarity(activeWf);
     const sgEval = core.evaluate_stargazing_condition(
@@ -1087,6 +1283,84 @@ async function bootstrap(): Promise<void> {
     } else {
       renderer.uploadStarTrail(new Float32Array(0));
     }
+
+    // Dynamic overlay lines: Moon ±12h orbit, DSO true angular ellipses, Planet disks & Saturn rings
+    const ovVerts: number[] = [];
+    const pushSeg = (az0: number, alt0: number, az1: number, alt1: number, r: number, g: number, b: number, a: number) => {
+      const p0 = horizontalToCartesian(az0, alt0, 74200);
+      const p1 = horizontalToCartesian(az1, alt1, 74200);
+      ovVerts.push(p0.x, p0.y, p0.z, r, g, b, a, p1.x, p1.y, p1.z, r, g, b, a);
+    };
+    const drawSkyEllipse = (
+      raH: number,
+      decD: number,
+      majRadDeg: number,
+      minRadDeg: number,
+      paDeg: number,
+      segs: number,
+      r: number,
+      g: number,
+      b: number,
+      a: number,
+    ) => {
+      const cosDec = Math.max(0.05, Math.cos((decD * Math.PI) / 180));
+      const pa = (paDeg * Math.PI) / 180;
+      const cosPa = Math.cos(pa);
+      const sinPa = Math.sin(pa);
+      let prevHz: { azimuth_deg: number; altitude_deg: number } | null = null;
+      for (let i = 0; i <= segs; i++) {
+        const th = (i / segs) * Math.PI * 2;
+        const lx = minRadDeg * Math.cos(th);
+        const ly = majRadDeg * Math.sin(th);
+        const dDec = ly * cosPa - lx * sinPa;
+        const dRaDeg = (ly * sinPa + lx * cosPa) / cosDec;
+        const hz = core.equatorial_to_horizontal({ ra_hours: raH + dRaDeg / 15, dec_deg: decD + dDec }, obs, utc);
+        if (prevHz && hz.altitude_deg > -5 && prevHz.altitude_deg > -5) {
+          pushSeg(prevHz.azimuth_deg, prevHz.altitude_deg, hz.azimuth_deg, hz.altitude_deg, r, g, b, a);
+        }
+        prevHz = hz;
+      }
+    };
+
+    if (state.showMoonOrbit) {
+      let prevMoonHz: { azimuth_deg: number; altitude_deg: number } | null = null;
+      for (let h = -12; h <= 12; h += 1) {
+        const u = msToUtcDateTime(state.simUtcMs + h * 3600 * 1000);
+        const mState = core.compute_moon_state(core.compute_julian_date(u));
+        const mHz = core.equatorial_to_horizontal(mState.eq, obs, u);
+        if (prevMoonHz && (mHz.altitude_deg > -5 || prevMoonHz.altitude_deg > -5)) {
+          pushSeg(prevMoonHz.azimuth_deg, prevMoonHz.altitude_deg, mHz.azimuth_deg, mHz.altitude_deg, 0.78, 0.85, 0.98, 0.45);
+        }
+        prevMoonHz = mHz;
+      }
+    }
+
+    if (state.showDso && dsoData && state.fovDeg <= 45) {
+      let drawn = 0;
+      for (const d of dsoData.entries) {
+        if (d.sizeArcmin < 8 && (!state.selectedTarget || !state.selectedTarget.label.includes(d.id))) continue;
+        const hz = core.equatorial_to_horizontal({ ra_hours: d.raHours, dec_deg: d.decDeg }, obs, utc);
+        if (hz.altitude_deg < -2) continue;
+        const majDeg = Math.max(0.05, (d.sizeArcmin / 60) * 0.5);
+        const minDeg = Math.max(0.03, (d.minAxArcmin / 60) * 0.5);
+        const isGal = d.type.includes('Gal');
+        drawSkyEllipse(d.raHours, d.decDeg, majDeg, minDeg, d.posAngDeg, 20, isGal ? 0.96 : 0.42, isGal ? 0.72 : 0.88, isGal ? 0.45 : 0.95, 0.7);
+        if (++drawn >= 120) break;
+      }
+    }
+
+    if (state.showPlanets && state.fovDeg <= 22) {
+      for (const p of cachedPlanets) {
+        if (p.type !== 'Planet') continue;
+        const distKm = p.dist_au * 149597870.7;
+        const angRadDeg = Math.max(0.012, (p.radius_km / Math.max(1, distKm)) * (180 / Math.PI));
+        drawSkyEllipse(p.ra_hours, p.dec_deg, angRadDeg, angRadDeg, 0, 24, p.r, p.g, p.b, 0.88);
+        if (p.has_rings) {
+          drawSkyEllipse(p.ra_hours, p.dec_deg, angRadDeg * 2.25, angRadDeg * 0.85, 22, 28, 0.95, 0.86, 0.65, 0.8);
+        }
+      }
+    }
+    renderer.uploadOverlayLines(new Float32Array(ovVerts));
 
     renderer.render({
       yawDeg: state.yawDeg,
@@ -1195,10 +1469,28 @@ async function bootstrap(): Promise<void> {
         `<strong>${state.location.label}</strong> · ${formatLocalDisplay(state.simUtcMs, state.location.tzOffsetHours)}<br>` +
         `視角 Az ${state.yawDeg.toFixed(1)}° / Alt ${state.pitchDeg.toFixed(1)}° · 太陽 ${sunHz.altitude_deg.toFixed(1)}° · 月相 ${(moon.illumination * 100).toFixed(0)}% · 星表 ${hygData?.count.toLocaleString() ?? 0} 顆`;
 
+      const modeLabel =
+        weatherMode === core.WeatherSourceMode.ShortTermForecast
+          ? '短期預報'
+          : weatherMode === core.WeatherSourceMode.LongTermClimatology
+            ? '多年歷史氣候'
+            : '預設晴空';
+      const climateBars =
+        monthlyStats.length === 12
+          ? `<div style="margin-top:4px;display:flex;align-items:flex-end;gap:2px;height:16px;" title="1–12月歷史晴夜機率">${monthlyStats
+              .map((ms) => {
+                const h = Math.max(2, Math.round((ms.clear_night_prob_pct / 100) * 16));
+                const active = ms.month === utc.month ? '#ffd088' : '#56c2ff';
+                return `<span title="${ms.month}月: 晴夜${ms.clear_night_prob_pct.toFixed(0)}%" style="flex:1;height:${h}px;background:${active};"></span>`;
+              })
+              .join('')}</div>`
+          : '';
       weatherBox.innerHTML =
-        `總雲量：<strong>${activeWf.cloud_cover_pct.toFixed(0)}%</strong>（低 ${activeWf.cloud_low_pct.toFixed(0)}% / 中 ${activeWf.cloud_mid_pct.toFixed(0)}% / 高 ${activeWf.cloud_high_pct.toFixed(0)}%）<br>` +
+        `來源：<strong>${modeLabel}</strong> · 總雲量 ${activeWf.cloud_cover_pct.toFixed(0)}%<br>` +
+        `低 ${activeWf.cloud_low_pct.toFixed(0)}% / 中 ${activeWf.cloud_mid_pct.toFixed(0)}% / 高 ${activeWf.cloud_high_pct.toFixed(0)}%<br>` +
         `綜合觀星評分：<strong>${sgEval.overall_score_100.toFixed(0)} / 100</strong>` +
-        (sgEval.fog_dew_risk ? ` · <span class="badge-warn">起霧/結露風險</span>` : '');
+        (sgEval.fog_dew_risk ? ` · <span class="badge-warn">起霧/結露風險</span>` : '') +
+        climateBars;
 
       const camSetup = {
         sensor: SENSOR_PRESETS[state.sensorIdx],
@@ -1233,7 +1525,18 @@ async function bootstrap(): Promise<void> {
             : core.horizontal_to_equatorial({ azimuth_deg: state.yawDeg, altitude_deg: state.pitchDeg }, obs, utc);
           rollDeg = core.compute_parallactic_angle_deg(centerEq, obs, utc);
         }
+        let frameX = window.innerWidth * 0.5;
+        let frameY = window.innerHeight * 0.5;
+        if (state.frameTrackTarget && selectedAzAlt) {
+          const p = projectAzAlt(selectedAzAlt.azDeg, selectedAzAlt.altDeg, view, proj, activeProj, stereoScale, aspect);
+          if (p) {
+            frameX = p.x;
+            frameY = p.y;
+          }
+        }
         camFrameEl.style.display = 'block';
+        camFrameEl.style.left = `${frameX}px`;
+        camFrameEl.style.top = `${frameY}px`;
         camFrameEl.style.width = `${Math.max(12, frameW)}px`;
         camFrameEl.style.height = `${Math.max(8, frameH)}px`;
         camFrameEl.style.transform = `translate(-50%, -50%) rotate(${rollDeg.toFixed(1)}deg)`;

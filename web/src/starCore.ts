@@ -121,9 +121,18 @@ export interface MultiNightDaySummary {
   score_100: number;
 }
 
+export interface MonthlyClimateStats {
+  month: number;
+  avg_night_cloud_pct: number;
+  clear_night_prob_pct: number;
+  avg_humidity_pct: number;
+  avg_temp_c: number;
+}
+
 export interface SolarSystemBody {
   id: string;
   name: string;
+  type: string;
   ra_hours: number;
   dec_deg: number;
   dist_au: number;
@@ -131,6 +140,7 @@ export interface SolarSystemBody {
   r: number;
   g: number;
   b: number;
+  radius_km: number;
   has_rings: boolean;
 }
 
@@ -198,6 +208,16 @@ export interface StarCoreModule {
   compute_parallactic_angle_deg(eq: EquatorialCoord, observer: GeoLocation, utc: UtcDateTime): number;
 
   load_dem_from_uint8_array(bytes: Uint8Array, outGrid: DemGridHandle): boolean;
+  load_dem_from_float32_array(
+    width: number,
+    height: number,
+    originLatDeg: number,
+    originLonDeg: number,
+    cellSizeLatDeg: number,
+    cellSizeLonDeg: number,
+    elevations: Float32Array,
+    outGrid: DemGridHandle,
+  ): boolean;
   sample_dem_elevation(grid: DemGridHandle, latDeg: number, lonDeg: number): { ok: boolean; elevation_m: number };
   compute_horizon_profile(grid: DemGridHandle, observer: GeoLocation, config: HorizonConfig): HorizonProfileHandle;
   query_horizon_altitude(profile: HorizonProfileHandle, azimuthDeg: number): number;
@@ -245,7 +265,7 @@ export interface StarCoreModule {
   ): MultiNightDaySummary[];
   get_bright_stars(): BrightStar[];
   get_constellation_segments(): Float32Array;
-  compute_solar_system_bodies(jd: number): SolarSystemBody[];
+  compute_solar_system_bodies(jd: number, includeMoons: boolean): SolarSystemBody[];
   propagate_satellites(
     satBytes: Uint8Array,
     jd: number,
