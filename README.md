@@ -1,6 +1,6 @@
 # Astrographer-sim
 
-跨平台 3D 天文觀星與星空攝影模擬規劃工具（C++17 / OpenGL 3.3 / Dear ImGui / Python），結合真實全球數值地形（DEM）、地表覆蓋與 3D 建物道路環境、全天恆星／深空天體／太陽系／人造衛星模擬，以及氣象雲量與暗空光害評估。
+跨平台 3D 天文觀星與星空攝影模擬規劃工具（C++17 / Vulkan / Dear ImGui / Python），結合真實全球數值地形（DEM）、地表覆蓋與 3D 建物道路環境、全天恆星／深空天體／太陽系／人造衛星模擬，以及氣象雲量與暗空光害評估。
 
 ---
 
@@ -11,6 +11,7 @@
   - 支援 **HYG v4.1**（整合 Hipparcos、Yale Bright Star Catalog、Gliese，共 **119,625 顆恆星**，依 B-V 色指數計算恆星色溫 RGB）。
   - 支援 **OpenNGC**（整合 Messier、NGC、IC，共 **12,519 筆深空天體**）。
   - **依 FOV 縮放自適應顯示**：廣角（70°–220°）保持清爽，拉近長焦（如 35°–10°）時自動逐步浮現至 12.8 等恆星與 14.5 等深空天體，並支援全域點擊鎖定天體與快速搜尋。
+  - **寫實天區影像疊加**：支援本地／線上串流銀河全景（Milky Way Panorama）與深空天體高解析影像圖磚（DSS2 / HiPS Survey）。
   - **晝夜與暮光真實可見度**：依太陽仰角於白天自動隱藏星星、星座與銀河，僅於暮光後依星等漸現。
 - **太陽系天體與衛星**：
   - 離線推算太陽、月球（含月相與亮面照明）與七大行星（水星至海王星）即時位置與視星等。
@@ -37,20 +38,45 @@
 ## 建置與資料準備
 
 ### 環境需求
-- **C++ 建置**：CMake 3.20+、MSVC (Visual Studio 2022 Build Tools)、vcpkg（提供 `glfw3`、`glad`、`imgui`）
-- **Python 腳本**（資料抓取）：Python 3.10+（`numpy`、`Pillow`、`rasterio`，選用 `pygmt`）
+- **C++ 建置**：CMake 3.20+、MSVC (Visual Studio 2022 Build Tools)、Ninja、支援 Vulkan 的顯示卡驅動程式
+- **相依套件（透過 `vcpkg.json` Manifest 模式自動安裝）**：`glfw3`、`vulkan-headers`、`vulkan-loader`、`shaderc`、`imgui`（`glfw-binding`、`vulkan-binding`）、`nlohmann-json`、`zlib`、`stb`、`catch2`
+- **Python 腳本**（僅選用離線／進階資料抓取，如 PyGMT、Copernicus GLO-30 時需要；一般使用已由 C++ 原生同步模組內建處理）：Python 3.10+（`numpy`、`Pillow`、`rasterio`，選用 `pygmt`）
 
 ### 編譯與測試
+可使用 `CMakePresets.json` 快速建置（預設 Toolchain 路徑為 `C:/vcpkg/scripts/buildsystems/vcpkg.cmake`）：
+```powershell
+cmake --preset desktop-release
+cmake --build --preset desktop-release
+ctest --test-dir build-release --output-on-failure
+```
+
+或手動指定 vcpkg Toolchain：
 ```powershell
 cmake -B build-desktop -S . -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build-desktop
 ctest --test-dir build-desktop --output-on-failure
 ```
 
+### 操作快捷鍵
+- **滑鼠左鍵拖曳**：旋轉視角方向（方位角／仰角）
+- **滑鼠滾輪**：縮放視場角（FOV）
+- **滑鼠左鍵點擊天體**：選取並鎖定目標天體
+- **`H`**：隱藏／顯示操作介面面板
+- **`F11` / `Alt + Enter`**：切換全螢幕
+- **`Esc`**：退出全螢幕
+
 ### 下載／更新星表與衛星目錄
+程式啟動與介面內已支援原生同步（OpenNGC、CelesTrak 衛星、AWS Terrarium DEM、ESA WorldCover + OpenFreeMap MVT、Open-Meteo 與 VIIRS 光害）；若需手動透過 Python 重建星表，可執行：
 ```powershell
 python scripts/fetch_catalogs.py --out data
 ```
+
+### 專案目錄結構
+- `core/`：純 C++17 核心天文計算、DEM 天際線遮擋、攝影構圖與氣象資料結構（不依賴圖形 API）
+- `desktop/`：桌面端 Vulkan 渲染器、Dear ImGui 介面、原生網路圖資同步與主程式
+- `tests/`：Catch2 單元測試
+- `scripts/`：Python 資料抓取與 DEM 轉換腳本
+- `data/`：星表、預設觀測站 DEM 與執行期快取目錄
 
 ---
 
@@ -106,7 +132,12 @@ python scripts/fetch_catalogs.py --out data
     - 引用：*NASA Global Imagery Browse Services (GIBS) / Román, M. O. et al. (2018), NASA's Black Marble nighttime lights product suite, Remote Sensing of Environment.*
 
 ### 第三方開源程式庫
+- **Vulkan** (<https://www.vulkan.org/>, Apache-2.0 License)
+- **shaderc** (<https://github.com/google/shaderc>, Apache-2.0 License)
 - **Dear ImGui** (<https://github.com/ocornut/imgui>, MIT License)
 - **GLFW** (<https://www.glfw.org/>, zlib/libpng License)
-- **GLAD** (<https://glad.dav1d.de/>, MIT License)
+- **nlohmann/json** (<https://github.com/nlohmann/json>, MIT License)
+- **zlib** (<https://zlib.net/>, zlib License)
+- **stb** (<https://github.com/nothings/stb>, MIT / Public Domain)
+- **Catch2** (<https://github.com/catchorg/Catch2>, BSL-1.0 License)
 - **Rasterio / GDAL / NumPy / Pillow** (BSD / MIT / X-MIT Licenses)
