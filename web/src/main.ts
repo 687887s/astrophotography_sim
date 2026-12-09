@@ -584,6 +584,7 @@ async function bootstrap(): Promise<void> {
   let lastCustomBytes: Uint8Array | undefined;
   let lastCustomGrid: TerrariumDemResult | undefined;
   let lastDemoMountain = false;
+  let lastDemCenter = { lat: state.location.latDeg, lon: state.location.lonDeg };
   let lastBestUtc: UtcDateTime | null = null;
 
   const statusPill = document.getElementById('status-pill') as HTMLDivElement;
@@ -607,6 +608,7 @@ async function bootstrap(): Promise<void> {
     bytes: Uint8Array,
     customGrid?: TerrariumDemResult,
     demoMountain?: boolean,
+    snapToGround = true,
   ): Promise<DemWorkerResponse> {
     const sea = state.seaLevelMode || (!loc.demFile && !customGrid && !demoMountain && bytes.length === 0);
     const grid = new core.DemGrid();
@@ -635,6 +637,9 @@ async function bootstrap(): Promise<void> {
       return {
         requestId: 0,
         ok: false,
+        insideDem: false,
+        centerLatDeg: loc.latDeg,
+        centerLonDeg: loc.lonDeg,
         elevM: state.elevM,
         width: 0,
         height: 0,
@@ -644,9 +649,19 @@ async function bootstrap(): Promise<void> {
       };
     }
     let elevM = sea ? 0 : state.elevM;
+    let insideDem = sea;
+    let centerLatDeg = loc.latDeg;
+    let centerLonDeg = loc.lonDeg;
     if (!sea) {
+      centerLatDeg = grid.origin_lat_deg + (grid.height - 1) * 0.5 * grid.cell_size_lat_deg;
+      centerLonDeg = grid.origin_lon_deg + (grid.width - 1) * 0.5 * grid.cell_size_lon_deg;
       const sample = core.sample_dem_elevation(grid, loc.latDeg, loc.lonDeg);
-      if (sample.ok) elevM = state.clampAboveDem ? Math.max(state.elevM, sample.elevation_m) : sample.elevation_m;
+      insideDem = sample.ok;
+      if (sample.ok) {
+        elevM = snapToGround
+          ? sample.elevation_m
+          : (state.clampAboveDem ? Math.max(state.elevM, sample.elevation_m) : state.elevM);
+      }
     }
     const obs = { latitude_deg: loc.latDeg, longitude_deg: loc.lonDeg, elevation_m: elevM };
     const profile = core.compute_horizon_profile(grid, obs, {
@@ -664,10 +679,10 @@ async function bootstrap(): Promise<void> {
     const height = grid.height;
     profile.delete();
     grid.delete();
-    return { requestId: 0, ok: true, elevM, width, height, horizonAltitudes, mesh };
+    return { requestId: 0, ok: true, insideDem, centerLatDeg, centerLonDeg, elevM, width, height, horizonAltitudes, mesh };
   }
 
-  async function reloadCurrentDem(): Promise<void> {
+  async function reloadCurrentDem(snapToGround = true): Promise<void> {
     const loc = state.location;
     const sea = state.seaLevelMode || (!loc.demFile && !lastCustomBytes && !lastCustomGrid && !lastDemoMountain);
     locInfo.textContent = sea ? '正在建立海平面網格...' : '正在背景計算地形與遮蔽...';
@@ -711,13 +726,14 @@ async function bootstrap(): Promise<void> {
           eyeHeightM: state.eyeHeightM,
           seaLevelMode: sea,
           clampAboveDem: state.clampAboveDem,
+          snapToGround,
           enableCurvature: state.enableCurvature,
           enableRefraction: state.enableRefraction,
         };
         demWorker.postMessage(req);
       });
     } catch {
-      workerResult = await computeDemOnMainThread(loc, bytes, lastCustomGrid, lastDemoMountain);
+      workerResult = await computeDemOnMainThread(loc, bytes, lastCustomGrid, lastDemoMountain, snapToGround);
     }
 
     if (reqId !== demReqSeq) return;
@@ -727,16 +743,35 @@ async function bootstrap(): Promise<void> {
     }
 
     state.elevM = workerResult.elevM;
+    lastDemCenter = { lat: workerResult.centerLatDeg, lon: workerResult.centerLonDeg };
     elevInput.value = state.elevM.toFixed(1);
     if (!horizonProfile) horizonProfile = new core.HorizonProfile();
     core.set_horizon_profile_altitudes(horizonProfile, 1.0, workerResult.horizonAltitudes);
     renderer.uploadHorizonProfile(workerResult.horizonAltitudes, 1.0);
     renderer.uploadTerrainMesh(workerResult.mesh);
 
-    locInfo.innerHTML = sea
-      ? `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>模式：<strong>海平面模式 (0 m)</strong>`
-      : `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>` +
-        `地面海拔：<strong>${state.elevM.toFixed(0)} m</strong> + 離地 <strong>${state.eyeHeightM.toFixed(1)} m</strong>（網格 ${workerResult.width}×${workerResult.height}）`;
+    const outOfRangeWarn =
+      !sea && !lastDemoMountain && !workerResult.insideDem
+        ? `<div style="margin-top:6px;color:#ffd088;">警告：觀測點超出已載入 DEM 範圍！</div>` +
+          `<div class="btn-row" style="margin-top:4px;">` +
+          `<button class="chip-btn" id="btn-inline-center">移回 DEM 中心</button>` +
+          `<button class="chip-btn" id="btn-inline-terr">下載此處 DEM</button>` +
+          `</div>`
+        : '';
+
+    locInfo.innerHTML =
+      (sea
+        ? `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>模式：<strong>海平面模式 (0 m)</strong>`
+        : `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>` +
+          `地面海拔：<strong>${state.elevM.toFixed(0)} m</strong> + 離地 <strong>${state.eyeHeightM.toFixed(1)} m</strong>（網格 ${workerResult.width}×${workerResult.height}）`) +
+      outOfRangeWarn;
+
+    document.getElementById('btn-inline-center')?.addEventListener('click', () => {
+      document.getElementById('btn-dem-center')!.click();
+    });
+    document.getElementById('btn-inline-terr')?.addEventListener('click', () => {
+      document.getElementById('btn-fetch-terrarium')!.click();
+    });
 
     void fetchWeatherOpenMeteo(loc.latDeg, loc.lonDeg, loc.label).then((r) => { hourlyWeather = r.hourly; }).catch(() => { hourlyWeather = []; });
     void fetchMonthlyClimateStats(loc.latDeg, loc.lonDeg).then((s) => { monthlyStats = s; }).catch(() => { monthlyStats = []; });
@@ -847,7 +882,7 @@ async function bootstrap(): Promise<void> {
     if (Number.isFinite(v)) {
       state.elevM = v;
       persistConfig();
-      void reloadCurrentDem();
+      void reloadCurrentDem(false);
     }
   });
   const eyeSlider = document.getElementById('eye-slider') as HTMLInputElement;
@@ -942,14 +977,12 @@ async function bootstrap(): Promise<void> {
     });
   });
   document.getElementById('btn-dem-center')!.addEventListener('click', () => {
-    const base = PRESET_LOCATIONS.find((l) => l.id === state.location.id);
-    if (base) {
-      state.location.latDeg = base.latDeg;
-      state.location.lonDeg = base.lonDeg;
-      latInput.value = base.latDeg.toFixed(4);
-      lonInput.value = base.lonDeg.toFixed(4);
-      void reloadCurrentDem();
-    }
+    state.location.latDeg = lastDemCenter.lat;
+    state.location.lonDeg = lastDemCenter.lon;
+    latInput.value = lastDemCenter.lat.toFixed(4);
+    lonInput.value = lastDemCenter.lon.toFixed(4);
+    persistConfig();
+    void reloadCurrentDem(true);
   });
   document.getElementById('btn-demo-dem')!.addEventListener('click', () => {
     lastCustomBytes = undefined;

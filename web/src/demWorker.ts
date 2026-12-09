@@ -20,6 +20,7 @@ export interface DemWorkerRequest {
   eyeHeightM: number;
   seaLevelMode: boolean;
   clampAboveDem: boolean;
+  snapToGround: boolean;
   enableCurvature: boolean;
   enableRefraction: boolean;
 }
@@ -27,6 +28,9 @@ export interface DemWorkerRequest {
 export interface DemWorkerResponse {
   requestId: number;
   ok: boolean;
+  insideDem: boolean;
+  centerLatDeg: number;
+  centerLonDeg: number;
   elevM: number;
   width: number;
   height: number;
@@ -74,6 +78,7 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
     eyeHeightM,
     seaLevelMode,
     clampAboveDem,
+    snapToGround,
     enableCurvature,
     enableRefraction,
   } = e.data;
@@ -105,6 +110,9 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
       const resp: DemWorkerResponse = {
         requestId,
         ok: false,
+        insideDem: false,
+        centerLatDeg: latDeg,
+        centerLonDeg: lonDeg,
         elevM: defaultElevM,
         width: 0,
         height: 0,
@@ -125,9 +133,19 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
     }
 
     let elevM = seaLevelMode ? 0 : defaultElevM;
+    let insideDem = seaLevelMode;
+    let centerLatDeg = latDeg;
+    let centerLonDeg = lonDeg;
     if (!seaLevelMode) {
+      centerLatDeg = grid.origin_lat_deg + (grid.height - 1) * 0.5 * grid.cell_size_lat_deg;
+      centerLonDeg = grid.origin_lon_deg + (grid.width - 1) * 0.5 * grid.cell_size_lon_deg;
       const sample = core.sample_dem_elevation(grid, latDeg, lonDeg);
-      if (sample.ok) elevM = clampAboveDem ? Math.max(defaultElevM, sample.elevation_m) : sample.elevation_m;
+      insideDem = sample.ok;
+      if (sample.ok) {
+        elevM = snapToGround
+          ? sample.elevation_m
+          : (clampAboveDem ? Math.max(defaultElevM, sample.elevation_m) : defaultElevM);
+      }
     }
     const obs = { latitude_deg: latDeg, longitude_deg: lonDeg, elevation_m: elevM };
     const profile = core.compute_horizon_profile(grid, obs, {
@@ -158,6 +176,9 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
     const resp: DemWorkerResponse = {
       requestId,
       ok: true,
+      insideDem,
+      centerLatDeg,
+      centerLonDeg,
       elevM,
       width,
       height,
@@ -176,6 +197,9 @@ self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
     const resp: DemWorkerResponse = {
       requestId,
       ok: false,
+      insideDem: false,
+      centerLatDeg: latDeg,
+      centerLonDeg: lonDeg,
       elevM: defaultElevM,
       width: 0,
       height: 0,
