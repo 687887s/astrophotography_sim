@@ -2,10 +2,11 @@ import './style.css';
 import {
   fetchStaticBytes,
   fetchWeatherOpenMeteo,
+  parseDsoBinary,
   parseHygBinary,
   PRESET_LOCATIONS,
+  type DsoCatalogGpuData,
   type HygCatalogGpuData,
-  type NamedStarEntry,
   type PresetLocation,
 } from './dataLoader';
 import { horizontalToCartesian, makeLookAt, makePerspective } from './math3d';
@@ -18,6 +19,14 @@ import {
   type UtcDateTime,
   type WeatherForecast,
 } from './starCore';
+
+interface SelectedTarget {
+  label: string;
+  subtitle: string;
+  raHours: number;
+  decDeg: number;
+  mag: number;
+}
 
 interface AppState {
   location: PresetLocation;
@@ -34,9 +43,12 @@ interface AppState {
   showTerrain: boolean;
   showContours: boolean;
   enableFog: boolean;
+  showConstellations: boolean;
+  showDso: boolean;
+  showClouds: boolean;
   focalLengthMm: number;
   apertureFStop: number;
-  selectedStar: NamedStarEntry | null;
+  selectedTarget: SelectedTarget | null;
 }
 
 function msToUtcDateTime(ms: number): UtcDateTime {
@@ -74,16 +86,23 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('resize', onResize);
   onResize();
 
-  // Default: 2026-07-15 22:30 UTC+8 (14:30 UTC) — summer Milky Way night
-  const initialLoc = PRESET_LOCATIONS[0];
+  // Default: 2026-07-15 22:30 UTC+8 (14:30 UTC) — summer Milky Way night (overrideable via URL)
+  const params = new URLSearchParams(window.location.search);
+  const urlLoc = PRESET_LOCATIONS.find((l) => l.id === params.get('loc')) ?? PRESET_LOCATIONS[0];
+  const parseNum = (k: string, fallback: number) => {
+    const v = params.get(k);
+    if (v === null) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
   const state: AppState = {
-    location: initialLoc,
-    elevM: initialLoc.defaultElevM,
-    yawDeg: 165,
-    pitchDeg: 22,
-    fovDeg: 75,
+    location: urlLoc,
+    elevM: urlLoc.defaultElevM,
+    yawDeg: parseNum('yaw', 165),
+    pitchDeg: parseNum('pitch', 22),
+    fovDeg: Math.max(12, Math.min(130, parseNum('fov', 75))),
     projMode: 2,
-    simUtcMs: Date.UTC(2026, 6, 15, 14, 30, 0),
+    simUtcMs: parseNum('t', Date.UTC(2026, 6, 15, 14, 30, 0)),
     timeSpeed: 0,
     nelmLimit: 6.2,
     showGrid: true,
@@ -91,16 +110,22 @@ async function bootstrap(): Promise<void> {
     showTerrain: true,
     showContours: false,
     enableFog: true,
+    showConstellations: true,
+    showDso: true,
+    showClouds: true,
     focalLengthMm: 24,
     apertureFStop: 2.8,
-    selectedStar: null,
+    selectedTarget: null,
   };
 
   // Build UI DOM
   uiRoot.innerHTML = `
     <div class="top-bar">
       <div class="status-pill" id="status-pill">正在載入 <strong>star_core.wasm</strong> 與星表...</div>
-      <button class="toggle-btn" id="toggle-panel-btn">隱藏面板</button>
+      <div style="display:flex;gap:8px;">
+        <button class="toggle-btn" id="share-btn">複製分享連結</button>
+        <button class="toggle-btn" id="toggle-panel-btn">隱藏面板</button>
+      </div>
     </div>
     <div class="control-panel" id="control-panel">
       <div>
@@ -108,7 +133,7 @@ async function bootstrap(): Promise<void> {
         <div class="field">
           <label>預設暗空站點</label>
           <select id="loc-select">
-            ${PRESET_LOCATIONS.map((l) => `<option value="${l.id}">${l.label}</option>`).join('')}
+            ${PRESET_LOCATIONS.map((l) => `<option value="${l.id}" ${l.id === state.location.id ? 'selected' : ''}>${l.label}</option>`).join('')}
           </select>
         </div>
         <div class="info-box" id="loc-info">載入 DEM 中...</div>
@@ -132,8 +157,8 @@ async function bootstrap(): Promise<void> {
       <div>
         <div class="section-title">視角與投影</div>
         <div class="field">
-          <label><span>FOV 視場角</span><span id="fov-val">75°</span></label>
-          <input type="range" id="fov-slider" min="12" max="130" step="1" value="75" />
+          <label><span>FOV 視場角</span><span id="fov-val">${state.fovDeg.toFixed(0)}°</span></label>
+          <input type="range" id="fov-slider" min="12" max="130" step="1" value="${state.fovDeg}" />
         </div>
         <div class="field">
           <label><span>極限星等 (NELM)</span><span id="nelm-val">6.2</span></label>
@@ -148,6 +173,9 @@ async function bootstrap(): Promise<void> {
 
       <div>
         <div class="section-title">圖層顯示</div>
+        <label class="check-row"><input type="checkbox" id="chk-const" checked /> 星座連線</label>
+        <label class="check-row"><input type="checkbox" id="chk-dso" checked /> 深空天體標記 (DSO)</label>
+        <label class="check-row"><input type="checkbox" id="chk-clouds" checked /> 即時雲層模擬</label>
         <label class="check-row"><input type="checkbox" id="chk-terrain" checked /> 3D DEM 地形</label>
         <label class="check-row"><input type="checkbox" id="chk-horizon" checked /> 360° 遮蔽地平線</label>
         <label class="check-row"><input type="checkbox" id="chk-grid" checked /> 方位/仰角網格</label>
@@ -200,6 +228,7 @@ async function bootstrap(): Promise<void> {
   let demGrid: DemGridHandle | null = null;
   let horizonProfile: HorizonProfileHandle | null = null;
   let hygData: HygCatalogGpuData | null = null;
+  let dsoData: DsoCatalogGpuData | null = null;
   let hourlyWeather: WeatherForecast[] = [];
 
   const statusPill = document.getElementById('status-pill') as HTMLDivElement;
@@ -263,15 +292,37 @@ async function bootstrap(): Promise<void> {
       });
   }
 
-  // Load HYG stars & default DEM in parallel
-  const [hygBytes] = await Promise.all([
+  // Load HYG stars, DSOs & default DEM in parallel
+  const [hygBytes, dsoBytes] = await Promise.all([
     fetchStaticBytes('./data/stars_hyg.bin'),
+    fetchStaticBytes('./data/dso_openngc.bin'),
     loadLocationDem(state.location),
   ]);
   hygData = parseHygBinary(hygBytes.buffer as ArrayBuffer);
   renderer.uploadStars(hygData.buffer, hygData.count);
+  dsoData = parseDsoBinary(dsoBytes.buffer as ArrayBuffer);
+  renderer.uploadDsos(dsoData.buffer, dsoData.count);
+  renderer.uploadConstellationLines(core.get_constellation_segments());
 
   // Wire UI events
+  const shareBtn = document.getElementById('share-btn') as HTMLButtonElement;
+  shareBtn.addEventListener('click', () => {
+    const q = new URLSearchParams({
+      loc: state.location.id,
+      t: String(Math.round(state.simUtcMs)),
+      yaw: state.yawDeg.toFixed(1),
+      pitch: state.pitchDeg.toFixed(1),
+      fov: state.fovDeg.toFixed(0),
+    });
+    const shareUrl = `${window.location.origin}${window.location.pathname}?${q.toString()}`;
+    window.history.replaceState(null, '', `?${q.toString()}`);
+    void navigator.clipboard?.writeText(shareUrl);
+    shareBtn.textContent = '已複製連結!';
+    setTimeout(() => {
+      shareBtn.textContent = '複製分享連結';
+    }, 1800);
+  });
+
   const panelEl = document.getElementById('control-panel') as HTMLDivElement;
   const toggleBtn = document.getElementById('toggle-panel-btn') as HTMLButtonElement;
   toggleBtn.addEventListener('click', () => {
@@ -328,12 +379,26 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  const bindChk = (id: string, key: 'showTerrain' | 'showHorizonLine' | 'showGrid' | 'showContours' | 'enableFog') => {
+  const bindChk = (
+    id: string,
+    key:
+      | 'showConstellations'
+      | 'showDso'
+      | 'showClouds'
+      | 'showTerrain'
+      | 'showHorizonLine'
+      | 'showGrid'
+      | 'showContours'
+      | 'enableFog',
+  ) => {
     const el = document.getElementById(id) as HTMLInputElement;
     el.addEventListener('change', () => {
       state[key] = el.checked;
     });
   };
+  bindChk('chk-const', 'showConstellations');
+  bindChk('chk-dso', 'showDso');
+  bindChk('chk-clouds', 'showClouds');
   bindChk('chk-terrain', 'showTerrain');
   bindChk('chk-horizon', 'showHorizonLine');
   bindChk('chk-grid', 'showGrid');
@@ -347,40 +412,60 @@ async function bootstrap(): Promise<void> {
     focalVal.textContent = `${state.focalLengthMm} mm`;
   });
 
-  // Pointer drag + wheel + star picking
-  let dragging = false;
+  // Pointer drag + multi-touch pinch-to-zoom + wheel + target picking
+  const activePointers = new Map<number, { x: number; y: number }>();
   let movedDist = 0;
-  let lastX = 0;
-  let lastY = 0;
+  let prevPinchDist: number | null = null;
 
   canvas.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    movedDist = 0;
-    lastX = e.clientX;
-    lastY = e.clientY;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 1) {
+      movedDist = 0;
+      prevPinchDist = null;
+    } else if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      prevPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
     canvas.setPointerCapture(e.pointerId);
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    movedDist += Math.hypot(dx, dy);
-    lastX = e.clientX;
-    lastY = e.clientY;
+    const prev = activePointers.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    const sens = (state.fovDeg / 75) * 0.16;
-    state.yawDeg = (state.yawDeg - dx * sens + 360) % 360;
-    state.pitchDeg = Math.max(-35, Math.min(89, state.pitchDeg + dy * sens));
+    if (activePointers.size === 1) {
+      movedDist += Math.hypot(dx, dy);
+      const sens = (state.fovDeg / 75) * 0.16;
+      state.yawDeg = (state.yawDeg - dx * sens + 360) % 360;
+      state.pitchDeg = Math.max(-35, Math.min(89, state.pitchDeg + dy * sens));
+    } else if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (prevPinchDist !== null && dist > 10) {
+        const scale = prevPinchDist / dist;
+        state.fovDeg = Math.max(12, Math.min(130, state.fovDeg * scale));
+        fovSlider.value = String(Math.round(state.fovDeg));
+        fovVal.textContent = `${state.fovDeg.toFixed(0)}°`;
+      }
+      prevPinchDist = dist;
+    }
   });
 
   canvas.addEventListener('pointerup', (e) => {
-    if (!dragging) return;
-    dragging = false;
-    canvas.releasePointerCapture(e.pointerId);
+    const wasSingleTap = activePointers.size === 1 && movedDist < 5;
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) prevPinchDist = null;
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if already released
+    }
 
-    if (movedDist < 5 && hygData) {
-      // Pick closest bright named star in screen space
+    if (wasSingleTap && hygData) {
+      // Pick closest bright named star or DSO in screen space
       const aspect = window.innerWidth / Math.max(1, window.innerHeight);
       const activeProj = state.projMode === 2 ? (state.fovDeg >= 80 ? 0 : 1) : state.projMode;
       const stereoScale = 1.0 / Math.max(0.15, Math.tan((state.fovDeg * Math.PI) / 180 * 0.25));
@@ -395,12 +480,12 @@ async function bootstrap(): Promise<void> {
         elevation_m: state.elevM,
       };
 
-      let bestStar: NamedStarEntry | null = null;
+      let bestTarget: SelectedTarget | null = null;
       let bestDist = 28; // px threshold
 
-      for (const s of hygData.namedStars) {
-        const hz = core.equatorial_to_horizontal({ ra_hours: s.raHours, dec_deg: s.decDeg }, obs, utc);
-        if (hz.altitude_deg < -5) continue;
+      const testCandidate = (raHours: number, decDeg: number, candidate: SelectedTarget) => {
+        const hz = core.equatorial_to_horizontal({ ra_hours: raHours, dec_deg: decDeg }, obs, utc);
+        if (hz.altitude_deg < -5) return;
         const w = horizontalToCartesian(hz.azimuth_deg, hz.altitude_deg, 80000);
         const vx = view[0] * w.x + view[4] * w.y + view[8] * w.z;
         const vy = view[1] * w.x + view[5] * w.y + view[9] * w.z;
@@ -410,30 +495,46 @@ async function bootstrap(): Promise<void> {
         let ndcY = 0;
         if (activeProj === 0) {
           const d = Math.hypot(vx, vy, vz);
-          const ux = vx / d;
-          const uy = vy / d;
           const uz = vz / d;
-          if (uz > 0.95) continue;
+          if (uz > 0.95) return;
           const denom = Math.max(0.05, 1 - uz);
-          ndcX = ((ux / denom) * stereoScale) / aspect;
-          ndcY = (uy / denom) * stereoScale;
+          ndcX = ((vx / d / denom) * stereoScale) / aspect;
+          ndcY = (vy / d / denom) * stereoScale;
         } else {
-          if (vz >= -1) continue;
-          const cx = proj[0] * vx;
-          const cy = proj[5] * vy;
-          const cw = -vz;
-          ndcX = cx / cw;
-          ndcY = cy / cw;
+          if (vz >= -1) return;
+          ndcX = (proj[0] * vx) / -vz;
+          ndcY = (proj[5] * vy) / -vz;
         }
         const sx = (ndcX * 0.5 + 0.5) * window.innerWidth;
         const sy = (0.5 - ndcY * 0.5) * window.innerHeight;
         const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
         if (dist < bestDist) {
           bestDist = dist;
-          bestStar = s;
+          bestTarget = candidate;
+        }
+      };
+
+      for (const s of hygData.namedStars) {
+        testCandidate(s.raHours, s.decDeg, {
+          label: s.name,
+          subtitle: `恆星 · mag ${s.mag.toFixed(2)}`,
+          raHours: s.raHours,
+          decDeg: s.decDeg,
+          mag: s.mag,
+        });
+      }
+      if (state.showDso && dsoData) {
+        for (const d of dsoData.entries) {
+          testCandidate(d.raHours, d.decDeg, {
+            label: d.name !== d.id ? `${d.id} (${d.name})` : d.id,
+            subtitle: `${d.type} · mag ${d.mag.toFixed(1)} · ${d.sizeArcmin.toFixed(0)}'`,
+            raHours: d.raHours,
+            decDeg: d.decDeg,
+            mag: d.mag,
+          });
         }
       }
-      state.selectedStar = bestStar;
+      state.selectedTarget = bestTarget;
     }
   });
 
@@ -519,9 +620,9 @@ async function bootstrap(): Promise<void> {
     );
 
     let selectedAzAlt: { azDeg: number; altDeg: number } | null = null;
-    if (state.selectedStar) {
+    if (state.selectedTarget) {
       const hz = core.equatorial_to_horizontal(
-        { ra_hours: state.selectedStar.raHours, dec_deg: state.selectedStar.decDeg },
+        { ra_hours: state.selectedTarget.raHours, dec_deg: state.selectedTarget.decDeg },
         obs,
         utc,
       );
@@ -547,6 +648,13 @@ async function bootstrap(): Promise<void> {
       showTerrain: state.showTerrain,
       showContours: state.showContours,
       enableFog: state.enableFog,
+      showConstellations: state.showConstellations,
+      showDso: state.showDso,
+      showClouds: state.showClouds,
+      cloudLow: activeWf.cloud_low_pct / 100,
+      cloudMid: activeWf.cloud_mid_pct / 100,
+      cloudHigh: activeWf.cloud_high_pct / 100,
+      timeSec: now / 1000,
       selectedStarAzAlt: selectedAzAlt,
     });
 
@@ -610,19 +718,44 @@ async function bootstrap(): Promise<void> {
         portrait: false,
       };
       const fovRes = core.compute_camera_fov(camSetup);
-      const expRes = core.compute_exposure_recommendation(camSetup, state.selectedStar?.decDeg ?? 0);
+      const expRes = core.compute_exposure_recommendation(camSetup, state.selectedTarget?.decDeg ?? 0);
       photoBox.innerHTML =
         `視場：${fovRes.hfov_deg.toFixed(1)}° × ${fovRes.vfov_deg.toFixed(1)}°（${fovRes.pixel_scale_arcsec_px.toFixed(1)}"/px）<br>` +
         `NPF 安全快門：<strong>${expRes.npf_pinpoint_sec.toFixed(1)}s</strong>（500法則 ${expRes.rule500_sec.toFixed(1)}s）`;
 
-      if (state.selectedStar && selectedAzAlt) {
+      if (state.selectedTarget && selectedAzAlt) {
         const horAlt = horizonProfile ? core.query_horizon_altitude(horizonProfile, selectedAzAlt.azDeg) : 0;
         const occluded = selectedAzAlt.altDeg < horAlt;
+        let windowInfo = '';
+        if (horizonProfile) {
+          const win = core.scan_nightly_window(
+            { ra_hours: state.selectedTarget.raHours, dec_deg: state.selectedTarget.decDeg },
+            obs,
+            horizonProfile,
+            false,
+            utc,
+            12,
+            5.0,
+          );
+          const bars = win.slots
+            .map((sl) => {
+              const col = sl.ideal_dark ? '#6ce59c' : sl.shootable ? '#56c2ff' : '#33415c';
+              const h = Math.max(2, Math.min(18, Math.round((Math.max(0, sl.target_alt_deg) / 90) * 18)));
+              return `<span style="display:inline-block;width:2px;height:${h}px;background:${col};margin-right:1px;vertical-align:bottom;"></span>`;
+            })
+            .join('');
+          windowInfo =
+            `<br>未來 12h 可拍：<strong>${win.total_shootable_minutes} 分鐘</strong>（無月黑夜 ${win.total_ideal_minutes} 分 · 最高 ${win.best_alt_deg.toFixed(0)}°）` +
+            `<div style="margin-top:4px;height:20px;display:flex;align-items:flex-end;">${bars}</div>`;
+        }
         targetBox.innerHTML =
-          `<strong>${state.selectedStar.name}</strong> (mag ${state.selectedStar.mag.toFixed(2)})<br>` +
-          `Az ${selectedAzAlt.azDeg.toFixed(2)}° / Alt ${selectedAzAlt.altDeg.toFixed(2)}°<br>` +
-          `山脈遮蔽仰角：${horAlt.toFixed(2)}° → ` +
-          (occluded ? `<span class="badge-warn">已被地形遮蔽</span>` : `<span class="badge-ok">可見（高於山脊 ${(selectedAzAlt.altDeg - horAlt).toFixed(1)}°）</span>`);
+          `<strong>${state.selectedTarget.label}</strong><br>` +
+          `${state.selectedTarget.subtitle}<br>` +
+          `Az ${selectedAzAlt.azDeg.toFixed(2)}° / Alt ${selectedAzAlt.altDeg.toFixed(2)}° · 遮蔽 ${horAlt.toFixed(1)}° → ` +
+          (occluded
+            ? `<span class="badge-warn">已被地形遮蔽</span>`
+            : `<span class="badge-ok">可見 (+${(selectedAzAlt.altDeg - horAlt).toFixed(1)}°)</span>`) +
+          windowInfo;
       }
     }
 

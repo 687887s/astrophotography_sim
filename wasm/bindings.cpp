@@ -192,6 +192,73 @@ val get_bright_stars_js() {
     return arr;
 }
 
+/// 取得星座連線之赤道單位向量端點陣列（每段 6 floats: ux0, uy0, uz0, ux1, uy1, uz1）
+val get_constellation_segments_js() {
+    const auto& stars = star_core::get_bright_star_catalog();
+    const auto& consts = star_core::get_constellations();
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
+    std::vector<float> buf;
+    for (const auto& c : consts) {
+        for (const auto& seg : c.segments) {
+            if (seg.first < 0 || seg.second < 0 ||
+                static_cast<std::size_t>(seg.first) >= stars.size() ||
+                static_cast<std::size_t>(seg.second) >= stars.size()) {
+                continue;
+            }
+            const auto& s0 = stars[static_cast<std::size_t>(seg.first)];
+            const auto& s1 = stars[static_cast<std::size_t>(seg.second)];
+            const double ra0 = s0.eq.ra_hours * 15.0 * kDegToRad;
+            const double dec0 = s0.eq.dec_deg * kDegToRad;
+            const double ra1 = s1.eq.ra_hours * 15.0 * kDegToRad;
+            const double dec1 = s1.eq.dec_deg * kDegToRad;
+
+            buf.push_back(static_cast<float>(std::cos(dec0) * std::cos(ra0)));
+            buf.push_back(static_cast<float>(std::cos(dec0) * std::sin(ra0)));
+            buf.push_back(static_cast<float>(std::sin(dec0)));
+            buf.push_back(static_cast<float>(std::cos(dec1) * std::cos(ra1)));
+            buf.push_back(static_cast<float>(std::cos(dec1) * std::sin(ra1)));
+            buf.push_back(static_cast<float>(std::sin(dec1)));
+        }
+    }
+    return val::global("Float32Array").new_(typed_memory_view(buf.size(), buf.data()));
+}
+
+/// 掃描指定夜間區間內，目標天體相對於地形遮蔽、暮光與月光的可拍攝窗口
+val scan_nightly_window_js(
+    const star_core::EquatorialCoord& target_eq,
+    const star_core::GeoLocation& obs,
+    const star_core::HorizonProfile& horizon,
+    bool sea_level_mode,
+    const star_core::UtcDateTime& start_utc,
+    int duration_hours,
+    double min_alt_deg) {
+    const auto summary = star_core::scan_nightly_window(
+        target_eq, obs, horizon, sea_level_mode, start_utc, duration_hours, min_alt_deg);
+
+    val out = val::object();
+    out.set("has_shootable_window", summary.has_shootable_window);
+    out.set("best_alt_deg", summary.best_alt_deg);
+    out.set("best_utc", summary.best_utc);
+    out.set("window_start_utc", summary.window_start_utc);
+    out.set("window_end_utc", summary.window_end_utc);
+    out.set("total_shootable_minutes", summary.total_shootable_minutes);
+    out.set("total_ideal_minutes", summary.total_ideal_minutes);
+
+    val slots = val::array();
+    for (std::size_t i = 0; i < summary.slots.size(); ++i) {
+        const auto& sl = summary.slots[i];
+        val item = val::object();
+        item.set("target_alt_deg", sl.target_alt_deg);
+        item.set("horizon_alt_deg", sl.horizon_alt_deg);
+        item.set("shootable", sl.shootable);
+        item.set("ideal_dark", sl.ideal_dark);
+        slots.set(i, item);
+    }
+    out.set("slots", slots);
+    return out;
+}
+
 }  // namespace
 
 EMSCRIPTEN_BINDINGS(star_core_module) {
@@ -332,7 +399,9 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
 
     function("compute_camera_fov", &star_core::compute_camera_fov);
     function("compute_exposure_recommendation", &star_core::compute_exposure_recommendation);
+    function("scan_nightly_window", &scan_nightly_window_js);
 
     // --- star_catalog ---
     function("get_bright_stars", &get_bright_stars_js);
+    function("get_constellation_segments", &get_constellation_segments_js);
 }

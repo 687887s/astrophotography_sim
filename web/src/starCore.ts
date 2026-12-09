@@ -93,6 +93,24 @@ export interface ExposureRecommendation {
   rule500_sec: number;
 }
 
+export interface NightlyWindowSlot {
+  target_alt_deg: number;
+  horizon_alt_deg: number;
+  shootable: boolean;
+  ideal_dark: boolean;
+}
+
+export interface NightlyWindowSummary {
+  has_shootable_window: boolean;
+  best_alt_deg: number;
+  best_utc: UtcDateTime;
+  window_start_utc: UtcDateTime;
+  window_end_utc: UtcDateTime;
+  total_shootable_minutes: number;
+  total_ideal_minutes: number;
+  slots: NightlyWindowSlot[];
+}
+
 export interface BrightStar {
   name: string;
   ra_hours: number;
@@ -160,7 +178,17 @@ export interface StarCoreModule {
 
   compute_camera_fov(cam: CameraSetup): CameraFovResult;
   compute_exposure_recommendation(cam: CameraSetup, targetDecDeg: number): ExposureRecommendation;
+  scan_nightly_window(
+    targetEq: EquatorialCoord,
+    obs: GeoLocation,
+    horizon: HorizonProfileHandle,
+    seaLevelMode: boolean,
+    startUtc: UtcDateTime,
+    durationHours: number,
+    minAltDeg: number,
+  ): NightlyWindowSummary;
   get_bright_stars(): BrightStar[];
+  get_constellation_segments(): Float32Array;
 }
 
 export async function loadStarCore(): Promise<StarCoreModule> {

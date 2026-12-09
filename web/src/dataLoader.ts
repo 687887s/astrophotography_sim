@@ -128,13 +128,158 @@ export function parseHygBinary(arrayBuffer: ArrayBuffer): HygCatalogGpuData {
   return { count: cnt, buffer: gpuBuf, namedStars };
 }
 
+export interface DsoEntry {
+  id: string;
+  name: string;
+  type: string;
+  raHours: number;
+  decDeg: number;
+  mag: number;
+  sizeArcmin: number;
+  ux: number;
+  uy: number;
+  uz: number;
+}
+
+export interface DsoCatalogGpuData {
+  count: number;
+  /** Interleaved: ux, uy, uz, r, g, b, mag, size (8 floats) */
+  buffer: Float32Array;
+  entries: DsoEntry[];
+}
+
+export function parseDsoBinary(arrayBuffer: ArrayBuffer): DsoCatalogGpuData {
+  const view = new DataView(arrayBuffer);
+  const magic = String.fromCharCode(
+    view.getUint8(0),
+    view.getUint8(1),
+    view.getUint8(2),
+    view.getUint8(3),
+  );
+  const ver = view.getUint32(4, true);
+  const cnt = view.getUint32(8, true);
+  const isV1 = magic === 'DSO1' && ver === 1;
+  const isV2 = magic === 'DSO2' && ver === 2;
+  if ((!isV1 && !isV2) || cnt === 0 || cnt > 200_000) {
+    throw new Error(`Invalid DSO binary header: ${magic} v${ver} cnt=${cnt}`);
+  }
+
+  const REC_SIZE = isV1 ? 96 : 104;
+  const HEADER_SIZE = 12;
+  const decoder = new TextDecoder('utf-8');
+  const readStr = (offset: number, maxLen: number): string => {
+    const slice = new Uint8Array(arrayBuffer, offset, maxLen);
+    const end = slice.indexOf(0);
+    return decoder.decode(end >= 0 ? slice.subarray(0, end) : slice).trim();
+  };
+
+  const entries: DsoEntry[] = [];
+  for (let i = 0; i < cnt; i++) {
+    const base = HEADER_SIZE + i * REC_SIZE;
+    const raHours = view.getFloat32(base + 80, true);
+    const decDeg = view.getFloat32(base + 84, true);
+    let mag = view.getFloat32(base + 88, true);
+    const sizeArcmin = view.getFloat32(base + 92, true);
+    if ((mag > 20 || mag < -5) && sizeArcmin >= 12) {
+      mag = Math.max(4.5, Math.min(11.5, 11.5 - 2.2 * Math.log2(sizeArcmin / 12)));
+    }
+    if (mag > 11.2 && sizeArcmin < 10) continue;
+
+    const id = readStr(base, 16);
+    const name = readStr(base + 16, 40);
+    const type = readStr(base + 56, 24);
+    const raRad = raHours * 15 * DEG_TO_RAD;
+    const decRad = decDeg * DEG_TO_RAD;
+    const cosDec = Math.cos(decRad);
+    entries.push({
+      id,
+      name: name || id,
+      type,
+      raHours,
+      decDeg,
+      mag,
+      sizeArcmin,
+      ux: cosDec * Math.cos(raRad),
+      uy: cosDec * Math.sin(raRad),
+      uz: Math.sin(decRad),
+    });
+  }
+
+  const buffer = new Float32Array(entries.length * 8);
+  for (let i = 0; i < entries.length; i++) {
+    const d = entries[i];
+    const out = i * 8;
+    buffer[out + 0] = d.ux;
+    buffer[out + 1] = d.uy;
+    buffer[out + 2] = d.uz;
+    const isGal = d.type.includes('Gal');
+    buffer[out + 3] = isGal ? 0.96 : 0.42;
+    buffer[out + 4] = isGal ? 0.72 : 0.88;
+    buffer[out + 5] = isGal ? 0.45 : 0.95;
+    buffer[out + 6] = d.mag;
+    buffer[out + 7] = Math.max(5.5, Math.min(13, 5.0 + Math.log2(Math.max(1, d.sizeArcmin)) * 1.4));
+  }
+
+  return { count: entries.length, buffer, entries };
+}
+
+const IDB_NAME = 'astrographer-cache-v1';
+const IDB_STORE = 'static-files';
+
+function openCacheDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+        req.result.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key: string): Promise<ArrayBuffer | null> {
+  try {
+    const db = await openCacheDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as ArrayBuffer | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbPut(key: string, buf: ArrayBuffer): Promise<void> {
+  try {
+    const db = await openCacheDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(buf, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore quota or private-mode errors
+  }
+}
+
 export async function fetchStaticBytes(relativePath: string): Promise<Uint8Array> {
+  const cached = await idbGet(relativePath);
+  if (cached) {
+    return new Uint8Array(cached);
+  }
   const url = new URL(relativePath, document.baseURI).href;
   const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} loading ${url}`);
   }
-  return new Uint8Array(await resp.arrayBuffer());
+  const buf = await resp.arrayBuffer();
+  void idbPut(relativePath, buf);
+  return new Uint8Array(buf);
 }
 
 export interface OpenMeteoResult {

@@ -278,6 +278,192 @@ void main() {
 }
 `;
 
+export const EQ_LINE_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aEqVec;
+
+uniform mat3 uEqToHor;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform int uProjMode;
+uniform float uStereoScale;
+uniform float uAspect;
+uniform float uSkyRadius;
+
+out float vClipZ;
+out float vHorY;
+
+void main() {
+    vec3 hor_dir = uEqToHor * aEqVec;
+    vHorY = hor_dir.y;
+    vec4 pv = uView * vec4(hor_dir * uSkyRadius, 1.0);
+    if (uProjMode == 0) {
+        float d = max(0.001, length(pv.xyz));
+        vec3 u = pv.xyz / d;
+        vClipZ = 0.95 - u.z;
+        float denom = max(0.05, 1.0 - u.z);
+        float sx = (u.x / denom) * uStereoScale / uAspect;
+        float sy = (u.y / denom) * uStereoScale;
+        gl_Position = vec4(sx, sy, 0.994, 1.0);
+    } else {
+        vClipZ = 1.0;
+        gl_Position = uProj * pv;
+    }
+}
+`;
+
+export const EQ_LINE_FRAG = `#version 300 es
+precision highp float;
+in float vClipZ;
+in float vHorY;
+out vec4 FragColor;
+
+uniform vec4 uColor;
+
+void main() {
+    if (vClipZ < 0.0 || vHorY < -0.05) discard;
+    float fade = smoothstep(-0.04, 0.14, vHorY);
+    FragColor = vec4(uColor.rgb, uColor.a * fade);
+}
+`;
+
+export const DSO_FRAG = `#version 300 es
+precision highp float;
+in vec4 vColor;
+out vec4 FragColor;
+
+void main() {
+    if (vColor.a <= 0.01) discard;
+    vec2 c = gl_PointCoord * 2.0 - 1.0;
+    float r = length(c);
+    if (r > 1.0) discard;
+    float ring = exp(-pow((r - 0.62) / 0.18, 2.0));
+    FragColor = vec4(vColor.rgb, vColor.a * ring * 0.85);
+}
+`;
+
+export const CLOUD_FRAG = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 FragColor;
+
+uniform mat3 uInvRot;
+uniform vec4 uLightDirTime;  // xyz + time_sec
+uniform vec4 uCloudParams;   // low, mid, high, sun_alt_deg
+uniform vec4 uMoonParams;    // moon_alt_deg, moon_illum, stereo_scale, tan_half_fov
+uniform int uProjMode;
+uniform float uAspect;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float value_noise2d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 5; ++i) {
+        v += a * value_noise2d(p);
+        p = rot * p * 2.03 + vec2(17.1, 31.7);
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    float stereo_scale = uMoonParams.z;
+    float tan_half_fov = uMoonParams.w;
+    vec3 u_cam;
+    if (uProjMode == 0) {
+        float px = (vNdc.x * uAspect) / stereo_scale;
+        float py = vNdc.y / stereo_scale;
+        float r2 = px * px + py * py;
+        float inv = 1.0 / (1.0 + r2);
+        u_cam = vec3(2.0 * px * inv, 2.0 * py * inv, -(1.0 - r2) * inv);
+    } else {
+        u_cam = normalize(vec3(vNdc.x * uAspect * tan_half_fov, vNdc.y * tan_half_fov, -1.0));
+    }
+    vec3 d_world = normalize(uInvRot * u_cam);
+    if (d_world.y <= 0.002) discard;
+
+    float horizon_fade = smoothstep(0.002, 0.13, d_world.y);
+    float time_sec = uLightDirTime.w;
+    vec3 light_dir = uLightDirTime.xyz;
+    float cloud_low = uCloudParams.x;
+    float cloud_mid = uCloudParams.y;
+    float cloud_high = uCloudParams.z;
+    float sun_alt = uCloudParams.w;
+    float moon_alt = uMoonParams.x;
+    float moon_illum = uMoonParams.y;
+
+    float hi_cov = clamp(cloud_high, 0.0, 1.0);
+    float hi_alpha = 0.0;
+    if (hi_cov > 0.005) {
+        vec2 uv_hi = (d_world.xz / max(d_world.y, 0.06)) * vec2(0.85, 0.42) + vec2(time_sec * 0.018, time_sec * 0.007);
+        float warp = fbm(uv_hi * 2.0 + vec2(time_sec * 0.011, -time_sec * 0.009));
+        float n_hi = fbm(uv_hi * 1.45 + vec2(warp, fbm(uv_hi * 2.2 + 5.3 - time_sec * 0.014)) * 0.55);
+        float hi_th = mix(0.68, 0.30, pow(hi_cov, 0.65));
+        hi_alpha = smoothstep(hi_th - 0.10, hi_th + 0.14, n_hi) * mix(0.15, 0.58, hi_cov);
+    }
+
+    float lm_cov = clamp(max(cloud_low, cloud_mid * 0.85), 0.0, 1.0);
+    float lm_alpha = 0.0;
+    float shade = 0.65;
+    float lm_dens = 0.0;
+    if (lm_cov > 0.005) {
+        vec2 uv_lm = (d_world.xz / max(d_world.y, 0.045)) * 1.05 + vec2(time_sec * 0.026, time_sec * 0.011);
+        float n_base = fbm(uv_lm + vec2(0.0, time_sec * 0.006));
+        float n_det = fbm(uv_lm * 2.8 + vec2(3.1 - time_sec * 0.018, 7.4 + time_sec * 0.022));
+        float f_lm = n_base * 0.72 + n_det * 0.28;
+        float lm_th = mix(0.66, 0.28, pow(lm_cov, 0.62));
+        lm_dens = smoothstep(lm_th - 0.09, lm_th + 0.12, f_lm);
+
+        vec2 l_off = normalize(light_dir.xz + vec2(0.001, 0.001)) * 0.07;
+        float n_lit = fbm(uv_lm + l_off) * 0.76 + fbm((uv_lm + l_off) * 2.8 + vec2(3.1, 7.4)) * 0.24;
+        shade = clamp(0.62 + (f_lm - n_lit) * 3.4, 0.18, 1.15);
+
+        float opacity = mix(0.58, 0.96, clamp(cloud_low * 0.82 + cloud_mid * 0.42, 0.0, 1.0));
+        lm_alpha = lm_dens * opacity;
+    }
+
+    float day_k = smoothstep(-4.0, 14.0, sun_alt);
+    float twi_k = smoothstep(-15.0, -2.0, sun_alt) * (1.0 - smoothstep(0.0, 10.0, sun_alt));
+    float moon_k = smoothstep(-2.0, 20.0, moon_alt) * moon_illum * (1.0 - day_k);
+
+    vec3 base_col = vec3(0.032, 0.042, 0.075) + vec3(0.06, 0.08, 0.12) * moon_k;
+    vec3 lit_col = vec3(0.105, 0.135, 0.210) + vec3(0.18, 0.23, 0.32) * moon_k;
+
+    base_col = mix(base_col, vec3(0.18, 0.15, 0.26), twi_k);
+    lit_col = mix(lit_col, vec3(0.95, 0.48, 0.30), twi_k);
+
+    base_col = mix(base_col, vec3(0.52, 0.58, 0.68), day_k);
+    lit_col = mix(lit_col, vec3(0.96, 0.97, 0.99), day_k);
+
+    float cos_l = max(0.0, dot(d_world, normalize(light_dir)));
+    float silver = pow(cos_l, 8.0) * (1.0 - lm_dens * 0.55) * (day_k * 0.45 + twi_k * 0.65 + moon_k * 0.35);
+
+    vec3 hi_col = mix(base_col, lit_col, 0.78) + lit_col * silver * 0.6;
+    vec3 lm_col = mix(base_col, lit_col, clamp(shade, 0.0, 1.0)) + lit_col * silver;
+
+    float out_alpha = clamp(lm_alpha + hi_alpha * (1.0 - lm_alpha), 0.0, 0.98) * horizon_fade;
+    if (out_alpha < 0.005) discard;
+    vec3 out_col = (lm_col * lm_alpha + hi_col * hi_alpha * (1.0 - lm_alpha)) / max(lm_alpha + hi_alpha * (1.0 - lm_alpha), 0.001);
+    FragColor = vec4(out_col, out_alpha);
+}
+`;
+
 export const TERRAIN_VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec4 aPosElev;

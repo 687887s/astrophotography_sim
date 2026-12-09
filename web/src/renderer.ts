@@ -1,6 +1,10 @@
 import {
   BASIC_FRAG,
   BASIC_VERT,
+  CLOUD_FRAG,
+  DSO_FRAG,
+  EQ_LINE_FRAG,
+  EQ_LINE_VERT,
   MOON_DISC_FRAG,
   QUAD_VERT,
   SKY_SCATTER_FRAG,
@@ -38,6 +42,13 @@ export interface RenderFrameParams {
   showTerrain: boolean;
   showContours: boolean;
   enableFog: boolean;
+  showConstellations: boolean;
+  showDso: boolean;
+  showClouds: boolean;
+  cloudLow: number;
+  cloudMid: number;
+  cloudHigh: number;
+  timeSec: number;
   selectedStarAzAlt?: { azDeg: number; altDeg: number } | null;
 }
 
@@ -76,7 +87,10 @@ export class WebGLSkyRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly skyProg: WebGLProgram;
   private readonly moonProg: WebGLProgram;
+  private readonly cloudProg: WebGLProgram;
   private readonly starProg: WebGLProgram;
+  private readonly dsoProg: WebGLProgram;
+  private readonly eqLineProg: WebGLProgram;
   private readonly basicProg: WebGLProgram;
   private readonly terrainProg: WebGLProgram;
 
@@ -84,6 +98,14 @@ export class WebGLSkyRenderer {
   private readonly starVao: WebGLVertexArrayObject;
   private readonly starVbo: WebGLBuffer;
   private starCount = 0;
+
+  private readonly dsoVao: WebGLVertexArrayObject;
+  private readonly dsoVbo: WebGLBuffer;
+  private dsoCount = 0;
+
+  private readonly constVao: WebGLVertexArrayObject;
+  private readonly constVbo: WebGLBuffer;
+  private constVertexCount = 0;
 
   private readonly gridVao: WebGLVertexArrayObject;
   private gridVertexCount = 0;
@@ -116,7 +138,10 @@ export class WebGLSkyRenderer {
 
     this.skyProg = createProgram(gl, QUAD_VERT, SKY_SCATTER_FRAG);
     this.moonProg = createProgram(gl, QUAD_VERT, MOON_DISC_FRAG);
+    this.cloudProg = createProgram(gl, QUAD_VERT, CLOUD_FRAG);
     this.starProg = createProgram(gl, STAR_VERT, STAR_FRAG);
+    this.dsoProg = createProgram(gl, STAR_VERT, DSO_FRAG);
+    this.eqLineProg = createProgram(gl, EQ_LINE_VERT, EQ_LINE_FRAG);
     this.basicProg = createProgram(gl, BASIC_VERT, BASIC_FRAG);
     this.terrainProg = createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG);
 
@@ -143,6 +168,28 @@ export class WebGLSkyRenderer {
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, STRIDE, 6 * 4);
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STRIDE, 7 * 4);
+
+    // DSO VAO
+    this.dsoVao = gl.createVertexArray()!;
+    this.dsoVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.dsoVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.dsoVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, STRIDE, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, STRIDE, 6 * 4);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STRIDE, 7 * 4);
+
+    // Constellation lines VAO
+    this.constVao = gl.createVertexArray()!;
+    this.constVbo = gl.createBuffer()!;
+    gl.bindVertexArray(this.constVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.constVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
 
     // Az/Alt Grid VAO
     this.gridVao = gl.createVertexArray()!;
@@ -231,6 +278,20 @@ export class WebGLSkyRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.starVbo);
     gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.STATIC_DRAW);
     this.starCount = count;
+  }
+
+  uploadDsos(buffer: Float32Array, count: number): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.dsoVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.STATIC_DRAW);
+    this.dsoCount = count;
+  }
+
+  uploadConstellationLines(segments: Float32Array): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.constVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, segments, gl.STATIC_DRAW);
+    this.constVertexCount = segments.length / 3;
   }
 
   uploadHorizonProfile(altitudesDeg: Float64Array, stepDeg: number): void {
@@ -329,12 +390,13 @@ export class WebGLSkyRenderer {
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+    const eqToHor = buildEquatorialToHorizontalMat3(p.lstDeg, p.latDeg);
+
     // 2. Stars Pass (additive blending, no depth write)
     if (this.starCount > 0 && dayK < 0.85) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(this.starProg);
-      const eqToHor = buildEquatorialToHorizontalMat3(p.lstDeg, p.latDeg);
       gl.uniformMatrix3fv(gl.getUniformLocation(this.starProg, 'uEqToHor'), false, eqToHor);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uView'), false, view);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.starProg, 'uProj'), false, proj);
@@ -350,6 +412,42 @@ export class WebGLSkyRenderer {
       gl.drawArrays(gl.POINTS, 0, this.starCount);
     }
 
+    // 2b. DSO Markers Pass
+    if (p.showDso && this.dsoCount > 0 && dayK < 0.7) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.useProgram(this.dsoProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.dsoProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.dsoProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.dsoProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.dsoProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uNelmLimit'), p.nelmLimit + 4.8 - dayK * 5.0);
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uClarity'), p.clarity * (1 - dayK));
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uSkyRadius'), 79000);
+      gl.uniform1f(gl.getUniformLocation(this.dsoProg, 'uDpr'), this.dpr);
+      gl.bindVertexArray(this.dsoVao);
+      gl.drawArrays(gl.POINTS, 0, this.dsoCount);
+    }
+
+    // 2c. Constellation Lines Pass
+    if (p.showConstellations && this.constVertexCount > 0 && dayK < 0.85) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.eqLineProg);
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.eqLineProg, 'uEqToHor'), false, eqToHor);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.eqLineProg, 'uView'), false, view);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.eqLineProg, 'uProj'), false, proj);
+      gl.uniform1i(gl.getUniformLocation(this.eqLineProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uStereoScale'), stereoScale);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uAspect'), aspect);
+      gl.uniform1f(gl.getUniformLocation(this.eqLineProg, 'uSkyRadius'), 78000);
+      gl.uniform4f(gl.getUniformLocation(this.eqLineProg, 'uColor'), 0.36, 0.62, 0.92, 0.34 * (1 - dayK));
+      gl.bindVertexArray(this.constVao);
+      gl.drawArrays(gl.LINES, 0, this.constVertexCount);
+    }
+
     // 3. Moon Disc Pass (alpha blend)
     if (p.moonAltDeg > -5) {
       gl.enable(gl.BLEND);
@@ -363,6 +461,22 @@ export class WebGLSkyRenderer {
       gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uTanHalfFov'), tanHalfFov);
       gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uAspect'), aspect);
       gl.uniform1f(gl.getUniformLocation(this.moonProg, 'uAlphaScale'), 1.0 - 0.35 * dayK);
+      gl.bindVertexArray(this.quadVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // 3b. Dynamic Cloud Layer Pass
+    if (p.showClouds && p.cloudLow + p.cloudMid + p.cloudHigh > 0.01) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.cloudProg);
+      const lightDir = p.sunAltDeg > -6 ? sunDir : moonDir;
+      gl.uniformMatrix3fv(gl.getUniformLocation(this.cloudProg, 'uInvRot'), false, invRot);
+      gl.uniform4f(gl.getUniformLocation(this.cloudProg, 'uLightDirTime'), lightDir.x, lightDir.y, lightDir.z, p.timeSec);
+      gl.uniform4f(gl.getUniformLocation(this.cloudProg, 'uCloudParams'), p.cloudLow, p.cloudMid, p.cloudHigh, p.sunAltDeg);
+      gl.uniform4f(gl.getUniformLocation(this.cloudProg, 'uMoonParams'), p.moonAltDeg, p.moonIllum, stereoScale, tanHalfFov);
+      gl.uniform1i(gl.getUniformLocation(this.cloudProg, 'uProjMode'), activeProj);
+      gl.uniform1f(gl.getUniformLocation(this.cloudProg, 'uAspect'), aspect);
       gl.bindVertexArray(this.quadVao);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
