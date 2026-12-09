@@ -1,0 +1,13 @@
+{
+  "name": "hehuanshan",
+  "format": "SDEM-v1",
+  "crs": "EPSG:4326 (WGS84)",
+  "width": 354,
+  "height": 323,
+  "origin_lat_deg": 24.00841334291532,
+  "origin_lon_deg": 121.12733801025131,
+  "cell_size_lat_deg": 0.0008333333333333334,
+  "cell_size_lon_deg": 0.0008333333333333334,
+  "nodata_value": -9999.0,
+  "bin_file": "hehuanshan.bin"
+}

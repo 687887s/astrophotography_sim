@@ -1,0 +1,25 @@
+# Build artifacts
+build/
+build-*/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local UI & IDE state
+imgui.ini
+.vscode/
+.vs/
+*.user
+
+# Runtime data: exclude caches, user config, and large generated/local DEMs
+data/*
+!data/stars_hyg.bin
+!data/dso_openngc.bin
+!data/satellites_gp.bin
+!data/hehuanshan.bin
+!data/hehuanshan.json
+!data/atacama.bin
+!data/atacama.json
+!data/tekapo.bin
+!data/tekapo.json

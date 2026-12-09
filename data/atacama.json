@@ -1,0 +1,13 @@
+{
+  "name": "atacama",
+  "format": "SDEM-v1",
+  "crs": "EPSG:4326 (WGS84)",
+  "width": 351,
+  "height": 323,
+  "origin_lat_deg": -23.15698665708468,
+  "origin_lon_deg": -67.9002088434914,
+  "cell_size_lat_deg": 0.0008333333333333334,
+  "cell_size_lon_deg": 0.0008333333333333334,
+  "nodata_value": -9999.0,
+  "bin_file": "atacama.bin"
+}

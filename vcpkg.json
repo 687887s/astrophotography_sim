@@ -1,0 +1,22 @@
+{
+  "name": "astrographer-sim",
+  "version-string": "0.1.0",
+  "description": "Cross-platform stargazing simulator with DEM horizon occlusion and weather integration.",
+  "dependencies": [
+    "glfw3",
+    "vulkan-headers",
+    "vulkan-loader",
+    "shaderc",
+    {
+      "name": "imgui",
+      "features": [
+        "glfw-binding",
+        "vulkan-binding"
+      ]
+    },
+    "nlohmann-json",
+    "zlib",
+    "stb",
+    "catch2"
+  ]
+}
