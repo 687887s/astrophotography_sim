@@ -148,6 +148,7 @@ body {
 }
 
 select,
+input[type='text'],
 input[type='datetime-local'],
 input[type='number'] {
   width: 100%;
@@ -157,6 +158,49 @@ input[type='number'] {
   border-radius: 6px;
   padding: 6px 8px;
   font-size: 13px;
+}
+
+.search-results {
+  margin-top: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid rgba(130, 170, 230, 0.25);
+  border-radius: 6px;
+  background: rgba(12, 18, 32, 0.95);
+}
+
+.search-item {
+  padding: 5px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(130, 170, 230, 0.1);
+}
+
+.search-item:hover {
+  background: rgba(86, 194, 255, 0.2);
+}
+
+.camera-frame {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border: 1.5px dashed rgba(255, 185, 85, 0.78);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  display: none;
+}
+
+.camera-frame-label {
+  position: absolute;
+  top: -20px;
+  left: 0;
+  font-size: 11px;
+  color: #ffd088;
+  background: rgba(6, 10, 18, 0.65);
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
 }
 
 input[type='range'] {

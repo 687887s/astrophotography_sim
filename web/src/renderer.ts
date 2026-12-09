@@ -375,11 +375,19 @@ export class WebGLSkyRenderer {
     gl.clearColor(baseSkyR, baseSkyG, baseSkyB, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+    const eqToHor = buildEquatorialToHorizontalMat3(p.lstDeg, p.latDeg);
+    const horToEq = new Float32Array([
+      eqToHor[0], eqToHor[3], eqToHor[6],
+      eqToHor[1], eqToHor[4], eqToHor[7],
+      eqToHor[2], eqToHor[5], eqToHor[8],
+    ]);
+
     // 1. Sky Scatter Pass (no depth write)
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.useProgram(this.skyProg);
     gl.uniformMatrix3fv(gl.getUniformLocation(this.skyProg, 'uInvRot'), false, invRot);
+    gl.uniformMatrix3fv(gl.getUniformLocation(this.skyProg, 'uHorToEq'), false, horToEq);
     gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uSunDirAlt'), sunDir.x, sunDir.y, sunDir.z, p.sunAltDeg);
     gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uMoonDirAlt'), moonDir.x, moonDir.y, moonDir.z, p.moonAltDeg);
     gl.uniform4f(gl.getUniformLocation(this.skyProg, 'uBaseSkyMoonIllum'), baseSkyR, baseSkyG, baseSkyB, p.moonIllum);
@@ -387,10 +395,9 @@ export class WebGLSkyRenderer {
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uStereoScale'), stereoScale);
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uTanHalfFov'), tanHalfFov);
     gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uAspect'), aspect);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uClarity'), p.clarity);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-    const eqToHor = buildEquatorialToHorizontalMat3(p.lstDeg, p.latDeg);
 
     // 2. Stars Pass (additive blending, no depth write)
     if (this.starCount > 0 && dayK < 0.85) {

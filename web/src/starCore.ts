@@ -165,6 +165,7 @@ export interface StarCoreModule {
   compute_horizon_profile(grid: DemGridHandle, observer: GeoLocation, config: HorizonConfig): HorizonProfileHandle;
   query_horizon_altitude(profile: HorizonProfileHandle, azimuthDeg: number): number;
   horizon_profile_altitudes(profile: HorizonProfileHandle): Float64Array;
+  set_horizon_profile_altitudes(profile: HorizonProfileHandle, stepDeg: number, altitudes: Float64Array): void;
   build_dem_mesh(grid: DemGridHandle, observer: GeoLocation, eyeHeightM: number, stride: number): DemMeshData;
 
   compute_stargazing_clarity(forecast: WeatherForecast): number;

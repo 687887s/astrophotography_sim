@@ -13,12 +13,12 @@ import { horizontalToCartesian, makeLookAt, makePerspective } from './math3d';
 import { WebGLSkyRenderer } from './renderer';
 import {
   loadStarCore,
-  type DemGridHandle,
   type HorizonProfileHandle,
   type StarCoreModule,
   type UtcDateTime,
   type WeatherForecast,
 } from './starCore';
+import type { DemWorkerRequest, DemWorkerResponse } from './demWorker';
 
 interface SelectedTarget {
   label: string;
@@ -48,6 +48,8 @@ interface AppState {
   showClouds: boolean;
   focalLengthMm: number;
   apertureFStop: number;
+  showCameraFrame: boolean;
+  lockTarget: boolean;
   selectedTarget: SelectedTarget | null;
 }
 
@@ -115,6 +117,8 @@ async function bootstrap(): Promise<void> {
     showClouds: true,
     focalLengthMm: 24,
     apertureFStop: 2.8,
+    showCameraFrame: false,
+    lockTarget: false,
     selectedTarget: null,
   };
 
@@ -194,15 +198,29 @@ async function bootstrap(): Promise<void> {
           <label><span>焦距 (mm)</span><span id="focal-val">24 mm</span></label>
           <input type="range" id="focal-slider" min="14" max="200" step="1" value="24" />
         </div>
+        <label class="check-row"><input type="checkbox" id="chk-cam-frame" /> 顯示相機取景框</label>
         <div class="info-box" id="photo-box">—</div>
       </div>
 
       <div>
-        <div class="section-title">選定天體（點擊星空）</div>
-        <div class="info-box" id="target-box">點擊畫面上的亮星可查詢方位、仰角與是否被山脈遮蔽。</div>
+        <div class="section-title">天體搜尋與目標鎖定</div>
+        <div class="field">
+          <input type="text" id="target-search" placeholder="搜尋亮星或 DSO（如 Sirius, M31, M42）" />
+          <div class="search-results" id="search-results" style="display:none;"></div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="chk-lock-target" /> 鎖定追蹤選定目標</label>
+        <div class="info-box" id="target-box">點擊畫面上的亮星或 DSO 可查詢方位、仰角與山脈遮蔽。</div>
       </div>
     </div>
   `;
+
+  // Camera framing overlay
+  const camFrameEl = document.createElement('div');
+  camFrameEl.className = 'camera-frame';
+  const camFrameLabel = document.createElement('div');
+  camFrameLabel.className = 'camera-frame-label';
+  camFrameEl.appendChild(camFrameLabel);
+  hudOverlay.appendChild(camFrameEl);
 
   // Cardinal HUD labels
   const cardinals = [
@@ -223,9 +241,10 @@ async function bootstrap(): Promise<void> {
     return { ...c, el };
   });
 
-  // Load Wasm + HYG stars + initial DEM
+  // Load Wasm + DEM Web Worker + HYG stars
   const core: StarCoreModule = await loadStarCore();
-  let demGrid: DemGridHandle | null = null;
+  const demWorker = new Worker(new URL('./demWorker.ts', import.meta.url), { type: 'module' });
+  let demReqSeq = 0;
   let horizonProfile: HorizonProfileHandle | null = null;
   let hygData: HygCatalogGpuData | null = null;
   let dsoData: DsoCatalogGpuData | null = null;
@@ -244,41 +263,46 @@ async function bootstrap(): Promise<void> {
   syncTimeInput();
 
   async function loadLocationDem(loc: PresetLocation): Promise<void> {
-    locInfo.textContent = `正在載入 ${loc.demFile}...`;
+    locInfo.textContent = `正在背景計算 ${loc.demFile}...`;
     const bytes = await fetchStaticBytes(`./data/${loc.demFile}`);
-    if (demGrid) demGrid.delete();
-    if (horizonProfile) horizonProfile.delete();
+    const reqId = ++demReqSeq;
 
-    demGrid = new core.DemGrid();
-    const ok = core.load_dem_from_uint8_array(bytes, demGrid);
-    if (!ok) {
-      locInfo.textContent = `DEM 載入失敗: ${loc.demFile}`;
+    const workerResult = await new Promise<DemWorkerResponse>((resolve) => {
+      const handler = (ev: MessageEvent<DemWorkerResponse>) => {
+        if (ev.data.requestId === reqId) {
+          demWorker.removeEventListener('message', handler);
+          resolve(ev.data);
+        }
+      };
+      demWorker.addEventListener('message', handler);
+      const req: DemWorkerRequest = {
+        requestId: reqId,
+        baseUrl: document.baseURI,
+        bytes,
+        latDeg: loc.latDeg,
+        lonDeg: loc.lonDeg,
+        defaultElevM: loc.defaultElevM,
+      };
+      demWorker.postMessage(req);
+    });
+
+    if (reqId !== demReqSeq) return; // Superseded by newer selection
+    if (!workerResult.ok) {
+      locInfo.textContent = `DEM 載入失敗: ${workerResult.error ?? loc.demFile}`;
       return;
     }
 
-    const sample = core.sample_dem_elevation(demGrid, loc.latDeg, loc.lonDeg);
-    state.elevM = sample.ok ? sample.elevation_m : loc.defaultElevM;
-
-    const obs = { latitude_deg: loc.latDeg, longitude_deg: loc.lonDeg, elevation_m: state.elevM };
-    horizonProfile = core.compute_horizon_profile(demGrid, obs, {
-      azimuth_step_deg: 1.0,
-      max_distance_m: 50000.0,
-      ray_step_m: 50.0,
-      observer_height_m: 1.7,
-      enable_earth_curvature: true,
-      enable_refraction: true,
-      sea_level_mode: false,
-    });
-
-    const alts = core.horizon_profile_altitudes(horizonProfile);
-    renderer.uploadHorizonProfile(alts, 1.0);
-
-    const mesh = core.build_dem_mesh(demGrid, obs, 1.7, 1);
-    renderer.uploadTerrainMesh(mesh);
+    state.elevM = workerResult.elevM;
+    if (!horizonProfile) {
+      horizonProfile = new core.HorizonProfile();
+    }
+    core.set_horizon_profile_altitudes(horizonProfile, 1.0, workerResult.horizonAltitudes);
+    renderer.uploadHorizonProfile(workerResult.horizonAltitudes, 1.0);
+    renderer.uploadTerrainMesh(workerResult.mesh);
 
     locInfo.innerHTML =
       `座標：${loc.latDeg.toFixed(4)}°, ${loc.lonDeg.toFixed(4)}°<br>` +
-      `地面高程：<strong>${state.elevM.toFixed(0)} m</strong>（網格 ${demGrid.width}×${demGrid.height}）`;
+      `地面高程：<strong>${state.elevM.toFixed(0)} m</strong>（網格 ${workerResult.width}×${workerResult.height}）`;
 
     // Fetch live Open-Meteo weather (non-blocking)
     weatherBox.textContent = '查詢 Open-Meteo 即時雲量中...';
@@ -410,6 +434,82 @@ async function bootstrap(): Promise<void> {
   focalSlider.addEventListener('input', () => {
     state.focalLengthMm = Number(focalSlider.value);
     focalVal.textContent = `${state.focalLengthMm} mm`;
+  });
+
+  const chkCamFrame = document.getElementById('chk-cam-frame') as HTMLInputElement;
+  chkCamFrame.addEventListener('change', () => {
+    state.showCameraFrame = chkCamFrame.checked;
+  });
+
+  const chkLockTarget = document.getElementById('chk-lock-target') as HTMLInputElement;
+  chkLockTarget.addEventListener('change', () => {
+    state.lockTarget = chkLockTarget.checked;
+  });
+
+  const searchInput = document.getElementById('target-search') as HTMLInputElement;
+  const searchResults = document.getElementById('search-results') as HTMLDivElement;
+  const focusTarget = (target: SelectedTarget) => {
+    state.selectedTarget = target;
+    const utc = msToUtcDateTime(state.simUtcMs);
+    const obs = {
+      latitude_deg: state.location.latDeg,
+      longitude_deg: state.location.lonDeg,
+      elevation_m: state.elevM,
+    };
+    const hz = core.equatorial_to_horizontal({ ra_hours: target.raHours, dec_deg: target.decDeg }, obs, utc);
+    state.yawDeg = hz.azimuth_deg;
+    state.pitchDeg = Math.max(-35, Math.min(89, hz.altitude_deg));
+    searchResults.style.display = 'none';
+  };
+
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) {
+      searchResults.style.display = 'none';
+      return;
+    }
+    const matches: SelectedTarget[] = [];
+    if (hygData) {
+      for (const s of hygData.namedStars) {
+        if (s.name.toLowerCase().includes(q)) {
+          matches.push({
+            label: s.name,
+            subtitle: `恆星 · mag ${s.mag.toFixed(2)}`,
+            raHours: s.raHours,
+            decDeg: s.decDeg,
+            mag: s.mag,
+          });
+          if (matches.length >= 6) break;
+        }
+      }
+    }
+    if (dsoData && matches.length < 10) {
+      for (const d of dsoData.entries) {
+        if (d.id.toLowerCase().includes(q) || d.name.toLowerCase().includes(q)) {
+          matches.push({
+            label: d.name !== d.id ? `${d.id} (${d.name})` : d.id,
+            subtitle: `${d.type} · mag ${d.mag.toFixed(1)}`,
+            raHours: d.raHours,
+            decDeg: d.decDeg,
+            mag: d.mag,
+          });
+          if (matches.length >= 10) break;
+        }
+      }
+    }
+    if (matches.length === 0) {
+      searchResults.style.display = 'none';
+      return;
+    }
+    searchResults.innerHTML = '';
+    for (const m of matches) {
+      const div = document.createElement('div');
+      div.className = 'search-item';
+      div.textContent = `${m.label} (${m.subtitle})`;
+      div.addEventListener('click', () => focusTarget(m));
+      searchResults.appendChild(div);
+    }
+    searchResults.style.display = 'block';
   });
 
   // Pointer drag + multi-touch pinch-to-zoom + wheel + target picking
@@ -627,6 +727,10 @@ async function bootstrap(): Promise<void> {
         utc,
       );
       selectedAzAlt = { azDeg: hz.azimuth_deg, altDeg: hz.altitude_deg };
+      if (state.lockTarget) {
+        state.yawDeg = hz.azimuth_deg;
+        state.pitchDeg = Math.max(-35, Math.min(89, hz.altitude_deg));
+      }
     }
 
     renderer.render({
@@ -722,6 +826,26 @@ async function bootstrap(): Promise<void> {
       photoBox.innerHTML =
         `視場：${fovRes.hfov_deg.toFixed(1)}° × ${fovRes.vfov_deg.toFixed(1)}°（${fovRes.pixel_scale_arcsec_px.toFixed(1)}"/px）<br>` +
         `NPF 安全快門：<strong>${expRes.npf_pinpoint_sec.toFixed(1)}s</strong>（500法則 ${expRes.rule500_sec.toFixed(1)}s）`;
+
+      if (state.showCameraFrame) {
+        const halfFovRad = (state.fovDeg * Math.PI) / 360;
+        const halfCamVRad = (fovRes.vfov_deg * Math.PI) / 360;
+        const halfCamHRad = (fovRes.hfov_deg * Math.PI) / 360;
+        const frameH =
+          activeProj === 0
+            ? (Math.tan(halfCamVRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight
+            : (Math.tan(halfCamVRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
+        const frameW =
+          activeProj === 0
+            ? (Math.tan(halfCamHRad * 0.5) / Math.max(0.05, Math.tan(halfFovRad * 0.5))) * window.innerHeight
+            : (Math.tan(halfCamHRad) / Math.max(0.05, Math.tan(halfFovRad))) * window.innerHeight;
+        camFrameEl.style.display = 'block';
+        camFrameEl.style.width = `${Math.max(12, frameW)}px`;
+        camFrameEl.style.height = `${Math.max(8, frameH)}px`;
+        camFrameLabel.textContent = `Full-Frame ${state.focalLengthMm}mm (${fovRes.hfov_deg.toFixed(1)}°×${fovRes.vfov_deg.toFixed(1)}°)`;
+      } else {
+        camFrameEl.style.display = 'none';
+      }
 
       if (state.selectedTarget && selectedAzAlt) {
         const horAlt = horizonProfile ? core.query_horizon_altitude(horizonProfile, selectedAzAlt.azDeg) : 0;

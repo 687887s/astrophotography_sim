@@ -14,6 +14,7 @@ in vec2 vNdc;
 out vec4 FragColor;
 
 uniform mat3 uInvRot;
+uniform mat3 uHorToEq;
 uniform vec4 uSunDirAlt;        // xyz + sun_alt_deg
 uniform vec4 uMoonDirAlt;       // xyz + moon_alt_deg
 uniform vec4 uBaseSkyMoonIllum; // rgb + moon_illum
@@ -21,6 +22,34 @@ uniform int uProjMode;          // 0: Stereographic, 1: Perspective
 uniform float uStereoScale;
 uniform float uTanHalfFov;
 uniform float uAspect;
+uniform float uClarity;
+
+float mw_hash(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float mw_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mw_hash(i), mw_hash(i + vec2(1.0, 0.0)), u.x),
+        mix(mw_hash(i + vec2(0.0, 1.0)), mw_hash(i + vec2(1.0, 1.0)), u.x),
+        u.y);
+}
+
+float mw_fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; ++i) {
+        v += a * mw_noise(p);
+        p = p * 2.07 + vec2(13.7, 29.3);
+        a *= 0.5;
+    }
+    return v;
+}
 
 void main() {
     vec3 u_cam;
@@ -58,6 +87,24 @@ void main() {
     float cos_moon = max(0.0, dot(d_world, normalize(uMoonDirAlt.xyz)));
     float moon_halo = pow(cos_moon, 12.0) * 0.14 + pow(cos_moon, 96.0) * 0.35;
     sky += vec3(0.38, 0.48, 0.68) * moon_k * (0.04 + moon_halo);
+
+    // Procedural Milky Way band in J2000 Galactic coordinates
+    float night_vis = (1.0 - smoothstep(-16.0, -7.0, sun_alt)) * (1.0 - moon_k * 0.72) * smoothstep(-0.02, 0.16, d_world.y) * clamp(uClarity, 0.0, 1.0);
+    if (night_vis > 0.01) {
+        vec3 d_eq = normalize(uHorToEq * d_world);
+        vec3 ngp = vec3(-0.867666, -0.198076, 0.455984);
+        vec3 gc = vec3(-0.054876, -0.873437, -0.483835);
+        vec3 g_east = normalize(cross(ngp, gc));
+        float b = asin(clamp(dot(d_eq, ngp), -1.0, 1.0));
+        float l = atan(dot(d_eq, g_east), dot(d_eq, gc));
+        float band = exp(-pow(b / 0.21, 2.0));
+        float core = exp(-pow(l / 0.65, 2.0)) * exp(-pow(b / 0.16, 2.0));
+        float n1 = mw_fbm(vec2(l * 2.4, b * 6.5));
+        float rift = smoothstep(0.36, 0.66, mw_fbm(vec2(l * 3.8 + 4.1, b * 11.0))) * exp(-pow(b / 0.055, 2.0));
+        float mw_int = (band * (0.35 + 0.65 * n1) + core * 0.85) * (1.0 - 0.62 * rift);
+        vec3 mw_col = mix(vec3(0.16, 0.22, 0.36), vec3(0.42, 0.36, 0.30), core * 0.65);
+        sky += mw_col * mw_int * night_vis * 0.22;
+    }
 
     vec3 x = sky;
     vec3 mapped = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);

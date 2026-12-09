@@ -1,0 +1,134 @@
+import type { StarCoreModule } from './starCore';
+
+export interface DemWorkerRequest {
+  requestId: number;
+  baseUrl: string;
+  bytes: Uint8Array;
+  latDeg: number;
+  lonDeg: number;
+  defaultElevM: number;
+}
+
+export interface DemWorkerResponse {
+  requestId: number;
+  ok: boolean;
+  elevM: number;
+  width: number;
+  height: number;
+  horizonAltitudes: Float64Array;
+  mesh: {
+    vertexCount: number;
+    minElev: number;
+    maxElev: number;
+    posElev: Float32Array;
+    normals: Float32Array;
+    indices: Uint32Array;
+  };
+  error?: string;
+}
+
+let corePromise: Promise<StarCoreModule> | null = null;
+
+function getCore(baseUrl: string): Promise<StarCoreModule> {
+  if (!corePromise) {
+    const wasmUrl = new URL('./wasm/star_core.mjs', baseUrl).href;
+    corePromise = (
+      import(/* @vite-ignore */ wasmUrl) as Promise<{
+        default: (opts?: { locateFile?: (path: string) => string }) => Promise<StarCoreModule>;
+      }>
+    ).then((mod) =>
+      mod.default({
+        locateFile: (path: string) => new URL(`./wasm/${path}`, baseUrl).href,
+      }),
+    );
+  }
+  return corePromise;
+}
+
+self.onmessage = async (e: MessageEvent<DemWorkerRequest>) => {
+  const { requestId, baseUrl, bytes, latDeg, lonDeg, defaultElevM } = e.data;
+  try {
+    const core = await getCore(baseUrl);
+    const grid = new core.DemGrid();
+    const ok = core.load_dem_from_uint8_array(bytes, grid);
+    if (!ok) {
+      grid.delete();
+      const resp: DemWorkerResponse = {
+        requestId,
+        ok: false,
+        elevM: defaultElevM,
+        width: 0,
+        height: 0,
+        horizonAltitudes: new Float64Array(0),
+        mesh: {
+          vertexCount: 0,
+          minElev: 0,
+          maxElev: 0,
+          posElev: new Float32Array(0),
+          normals: new Float32Array(0),
+          indices: new Uint32Array(0),
+        },
+        error: 'Failed to decode SDEM binary',
+      };
+      self.postMessage(resp);
+      return;
+    }
+
+    const sample = core.sample_dem_elevation(grid, latDeg, lonDeg);
+    const elevM = sample.ok ? sample.elevation_m : defaultElevM;
+    const obs = { latitude_deg: latDeg, longitude_deg: lonDeg, elevation_m: elevM };
+    const profile = core.compute_horizon_profile(grid, obs, {
+      azimuth_step_deg: 1.0,
+      max_distance_m: 50000.0,
+      ray_step_m: 50.0,
+      observer_height_m: 1.7,
+      enable_earth_curvature: true,
+      enable_refraction: true,
+      sea_level_mode: false,
+    });
+    const horizonAltitudes = core.horizon_profile_altitudes(profile);
+    const mesh = core.build_dem_mesh(grid, obs, 1.7, 1);
+    const width = grid.width;
+    const height = grid.height;
+
+    profile.delete();
+    grid.delete();
+
+    const resp: DemWorkerResponse = {
+      requestId,
+      ok: true,
+      elevM,
+      width,
+      height,
+      horizonAltitudes,
+      mesh,
+    };
+    self.postMessage(resp, {
+      transfer: [
+        horizonAltitudes.buffer,
+        mesh.posElev.buffer,
+        mesh.normals.buffer,
+        mesh.indices.buffer,
+      ],
+    });
+  } catch (err) {
+    const resp: DemWorkerResponse = {
+      requestId,
+      ok: false,
+      elevM: defaultElevM,
+      width: 0,
+      height: 0,
+      horizonAltitudes: new Float64Array(0),
+      mesh: {
+        vertexCount: 0,
+        minElev: 0,
+        maxElev: 0,
+        posElev: new Float32Array(0),
+        normals: new Float32Array(0),
+        indices: new Uint32Array(0),
+      },
+      error: err instanceof Error ? err.message : String(err),
+    };
+    self.postMessage(resp);
+  }
+};

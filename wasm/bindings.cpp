@@ -54,6 +54,12 @@ val horizon_profile_altitudes_js(const star_core::HorizonProfile& profile) {
     return arr;
 }
 
+/// 由 JS Float64Array 填入 HorizonProfile（供 Web Worker 傳回主執行緒使用）
+void set_horizon_profile_altitudes_js(star_core::HorizonProfile& profile, double step_deg, const val& float64_array) {
+    profile.azimuth_step_deg = step_deg;
+    profile.max_altitude_deg = vecFromJSArray<double>(float64_array);
+}
+
 /// 從 DEM 網格建置局部 3D 地形網格（右手定則：+X 東, +Y 上, -Z 北）
 val build_dem_mesh_js(
     const star_core::DemGrid& grid,
@@ -337,6 +343,7 @@ EMSCRIPTEN_BINDINGS(star_core_module) {
     function("compute_horizon_profile", &star_core::compute_horizon_profile);
     function("query_horizon_altitude", &star_core::query_horizon_altitude);
     function("horizon_profile_altitudes", &horizon_profile_altitudes_js);
+    function("set_horizon_profile_altitudes", &set_horizon_profile_altitudes_js);
     function("build_dem_mesh", &build_dem_mesh_js);
 
     // --- weather_types ---
